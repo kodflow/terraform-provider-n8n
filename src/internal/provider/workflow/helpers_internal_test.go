@@ -1593,6 +1593,380 @@ func Test_normalizeWorkflowSettings(t *testing.T) {
 	}
 }
 
+// Test_resetRemovedWorkflowSettings tests the resetRemovedWorkflowSettings function.
+func Test_resetRemovedWorkflowSettings(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		planJSON    types.String
+		stateJSON   types.String
+		allowReset  bool
+		want        map[string]any
+		expectError string
+	}{
+		{
+			name:      "no removal keeps the payload unchanged",
+			planJSON:  types.StringValue(`{"errorWorkflow":"wf-err","executionOrder":"v1"}`),
+			stateJSON: types.StringValue(`{"errorWorkflow":"wf-err","executionOrder":"v1"}`),
+			want:      map[string]any{"errorWorkflow": "wf-err", "executionOrder": "v1"},
+		},
+		{
+			name:      "removed timezone is reset to DEFAULT",
+			planJSON:  types.StringValue(`{"errorWorkflow":"wf-err","executionOrder":"v1"}`),
+			stateJSON: types.StringValue(`{"errorWorkflow":"wf-err","executionOrder":"v1","timezone":"America/Manaus"}`),
+			want:      map[string]any{"errorWorkflow": "wf-err", "executionOrder": "v1", "timezone": SETTINGS_RESET_VALUE},
+		},
+		{
+			name:       "removed errorWorkflow is reset to DEFAULT with the opt-in",
+			planJSON:   types.StringValue(`{"executionOrder":"v1"}`),
+			stateJSON:  types.StringValue(`{"errorWorkflow":"wf-err","executionOrder":"v1"}`),
+			allowReset: true,
+			want:       map[string]any{"errorWorkflow": SETTINGS_RESET_VALUE, "executionOrder": "v1"},
+		},
+		{
+			name:        "removed errorWorkflow without the opt-in fails with a hint",
+			planJSON:    types.StringValue(`{"executionOrder":"v1"}`),
+			stateJSON:   types.StringValue(`{"errorWorkflow":"wf-err","executionOrder":"v1"}`),
+			expectError: "set allow_error_workflow_reset = true",
+		},
+		{
+			name:      "removed callerPolicy and availableInMCP are reset to their defaults",
+			planJSON:  types.StringValue(`{"executionOrder":"v1"}`),
+			stateJSON: types.StringValue(`{"executionOrder":"v1","callerPolicy":"any","availableInMCP":true}`),
+			want:      map[string]any{"executionOrder": "v1", "callerPolicy": CALLER_POLICY_DEFAULT, "availableInMCP": false},
+		},
+		{
+			name:      "null in state is not a removal",
+			planJSON:  types.StringValue(`{"executionOrder":"v1"}`),
+			stateJSON: types.StringValue(`{"executionOrder":"v1","timezone":null}`),
+			want:      map[string]any{"executionOrder": "v1"},
+		},
+		{
+			name:      "keys added in the plan are left untouched",
+			planJSON:  types.StringValue(`{"executionOrder":"v1","timezone":"America/Sao_Paulo"}`),
+			stateJSON: types.StringValue(`{"executionOrder":"v1"}`),
+			want:      map[string]any{"executionOrder": "v1", "timezone": "America/Sao_Paulo"},
+		},
+		{
+			name:        "keys that cannot be reset produce a sorted error",
+			planJSON:    types.StringValue(`{"errorWorkflow":"wf-err"}`),
+			stateJSON:   types.StringValue(`{"errorWorkflow":"wf-err","executionTimeout":3600,"executionOrder":"v1"}`),
+			expectError: "[executionOrder, executionTimeout]",
+		},
+		{
+			name:      "null plan settings skip the comparison",
+			planJSON:  types.StringNull(),
+			stateJSON: types.StringValue(`{"timezone":"America/Manaus"}`),
+			want:      map[string]any{},
+		},
+		{
+			name:      "unknown plan settings skip the comparison",
+			planJSON:  types.StringUnknown(),
+			stateJSON: types.StringValue(`{"timezone":"America/Manaus"}`),
+			want:      map[string]any{},
+		},
+		{
+			name:      "null state settings skip the comparison",
+			planJSON:  types.StringValue(`{}`),
+			stateJSON: types.StringNull(),
+			want:      map[string]any{},
+		},
+		{
+			name:      "invalid state settings skip the comparison",
+			planJSON:  types.StringValue(`{}`),
+			stateJSON: types.StringValue(`not json`),
+			want:      map[string]any{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := &models.Resource{
+				NodesJSON:       types.StringValue("[]"),
+				ConnectionsJSON: types.StringValue("{}"),
+				SettingsJSON:    tt.planJSON,
+			}
+			diags := &diag.Diagnostics{}
+			_, _, settings := parseWorkflowJSON(plan, diags)
+			assert.False(t, diags.HasError())
+
+			resetRemovedWorkflowSettings(&settings, tt.planJSON, tt.stateJSON, resettableSettingKeys(&models.Resource{AllowErrorWorkflowReset: types.BoolValue(tt.allowReset)}), diags)
+
+			// Error cases must not produce a payload.
+			if tt.expectError != "" {
+				assert.True(t, diags.HasError())
+				assert.Contains(t, diags.Errors()[0].Detail(), tt.expectError)
+				return
+			}
+			assert.False(t, diags.HasError())
+
+			encoded, err := json.Marshal(settings)
+			assert.NoError(t, err)
+			var got map[string]any
+			assert.NoError(t, json.Unmarshal(encoded, &got))
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// Test_serializeWorkflowJSON_DeclaredResetValues tests that a "DEFAULT" declared in settings_json
+// survives an update whether n8n deletes it or echoes it back, and that it is never invented.
+func Test_serializeWorkflowJSON_DeclaredResetValues(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		returned n8nsdk.WorkflowSettings
+		planJSON types.String
+		want     string
+	}{
+		{
+			name:     "declared DEFAULT deleted by n8n is kept",
+			returned: n8nsdk.WorkflowSettings{ExecutionOrder: n8nsdk.PtrString("v1")},
+			planJSON: types.StringValue(`{"executionOrder":"v1","timezone":"DEFAULT","errorWorkflow":"DEFAULT"}`),
+			want:     `{"executionOrder":"v1","timezone":"DEFAULT","errorWorkflow":"DEFAULT"}`,
+		},
+		{
+			name:     "declared DEFAULT echoed back is kept",
+			returned: n8nsdk.WorkflowSettings{ExecutionOrder: n8nsdk.PtrString("v1"), Timezone: n8nsdk.PtrString("DEFAULT")},
+			planJSON: types.StringValue(`{"executionOrder":"v1","timezone":"DEFAULT"}`),
+			want:     `{"executionOrder":"v1","timezone":"DEFAULT"}`,
+		},
+		{
+			name:     "undeclared DEFAULT returned by n8n is not hidden",
+			returned: n8nsdk.WorkflowSettings{Timezone: n8nsdk.PtrString("DEFAULT")},
+			planJSON: types.StringValue(`{}`),
+			want:     `{"timezone":"DEFAULT"}`,
+		},
+		{
+			name:     "declared value other than DEFAULT is not invented",
+			returned: n8nsdk.WorkflowSettings{},
+			planJSON: types.StringValue(`{"timezone":"America/Manaus"}`),
+			want:     `{}`,
+		},
+		{
+			name:     "null settings_json declares nothing",
+			returned: n8nsdk.WorkflowSettings{},
+			planJSON: types.StringNull(),
+			want:     `{}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			workflow := &n8nsdk.Workflow{Nodes: []n8nsdk.Node{}, Connections: map[string]any{}, Settings: tt.returned}
+			plan := &models.Resource{SettingsJSON: tt.planJSON}
+
+			serializeWorkflowJSON(workflow, plan)
+
+			assert.JSONEq(t, tt.want, plan.SettingsJSON.ValueString())
+		})
+	}
+}
+
+// Test_serializeWorkflowJSON_DeclaredNulls tests that a key declared as null in settings_json
+// stays null in state when n8n no longer returns it, so state matches the configured string.
+func Test_serializeWorkflowJSON_DeclaredNulls(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		returned n8nsdk.WorkflowSettings
+		planJSON types.String
+		want     string
+	}{
+		{
+			name:     "null declared for a key n8n removed is kept",
+			returned: n8nsdk.WorkflowSettings{ExecutionOrder: n8nsdk.PtrString("v1")},
+			planJSON: types.StringValue(`{"executionOrder":"v1","timezone":null}`),
+			want:     `{"executionOrder":"v1","timezone":null}`,
+		},
+		{
+			name:     "null declared for a key n8n still returns is not masked",
+			returned: n8nsdk.WorkflowSettings{ExecutionOrder: n8nsdk.PtrString("v1"), Timezone: n8nsdk.PtrString("America/Manaus")},
+			planJSON: types.StringValue(`{"executionOrder":"v1","timezone":null}`),
+			want:     `{"executionOrder":"v1","timezone":"America/Manaus"}`,
+		},
+		{
+			name:     "settings without null keep the previous output",
+			returned: n8nsdk.WorkflowSettings{ExecutionOrder: n8nsdk.PtrString("v1"), Timezone: n8nsdk.PtrString("UTC")},
+			planJSON: types.StringValue(`{"executionOrder":"v1","timezone":"UTC"}`),
+			want:     `{"executionOrder":"v1","timezone":"UTC"}`,
+		},
+		{
+			name:     "null kept in prior state survives a refresh",
+			returned: n8nsdk.WorkflowSettings{},
+			planJSON: types.StringValue(`{"errorWorkflow":null}`),
+			want:     `{"errorWorkflow":null}`,
+		},
+		{
+			name:     "invalid settings_json declares no null",
+			returned: n8nsdk.WorkflowSettings{},
+			planJSON: types.StringValue(`not json`),
+			want:     `{}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			workflow := &n8nsdk.Workflow{Nodes: []n8nsdk.Node{}, Connections: map[string]any{}, Settings: tt.returned}
+			plan := &models.Resource{SettingsJSON: tt.planJSON}
+
+			serializeWorkflowJSON(workflow, plan)
+
+			// Terraform compares settings_json as a string, so the bytes must match.
+			assert.Equal(t, tt.want, plan.SettingsJSON.ValueString())
+		})
+	}
+}
+
+// Test_retainedResetSettings tests the retainedResetSettings function.
+func Test_retainedResetSettings(t *testing.T) {
+	t.Parallel()
+
+	reset := n8nsdk.PtrString(SETTINGS_RESET_VALUE)
+	tests := []struct {
+		name     string
+		sent     n8nsdk.WorkflowSettings
+		returned n8nsdk.WorkflowSettings
+		planJSON types.String
+		want     []string
+	}{
+		{
+			name:     "reset keys echoed back are retained",
+			sent:     n8nsdk.WorkflowSettings{ErrorWorkflow: reset, Timezone: reset},
+			returned: n8nsdk.WorkflowSettings{ErrorWorkflow: reset, Timezone: reset},
+			planJSON: types.StringValue(`{}`),
+			want:     []string{"errorWorkflow", "timezone"},
+		},
+		{
+			name:     "reset keys deleted by n8n are not retained",
+			sent:     n8nsdk.WorkflowSettings{ErrorWorkflow: reset, Timezone: reset},
+			returned: n8nsdk.WorkflowSettings{},
+			planJSON: types.StringValue(`{}`),
+			want:     []string{},
+		},
+		{
+			name:     "declared DEFAULT is not a provider reset",
+			sent:     n8nsdk.WorkflowSettings{Timezone: reset},
+			returned: n8nsdk.WorkflowSettings{Timezone: reset},
+			planJSON: types.StringValue(`{"timezone":"DEFAULT"}`),
+			want:     []string{},
+		},
+		{
+			name:     "key set to null in settings_json is not declared",
+			sent:     n8nsdk.WorkflowSettings{ErrorWorkflow: reset},
+			returned: n8nsdk.WorkflowSettings{ErrorWorkflow: reset},
+			planJSON: types.StringValue(`{"errorWorkflow":null}`),
+			want:     []string{"errorWorkflow"},
+		},
+		{
+			name:     "keys not reset are ignored",
+			sent:     n8nsdk.WorkflowSettings{Timezone: n8nsdk.PtrString("America/Manaus")},
+			returned: n8nsdk.WorkflowSettings{Timezone: reset},
+			planJSON: types.StringValue(`{}`),
+			want:     []string{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, retainedResetSettings(tt.sent, tt.returned, tt.planJSON))
+		})
+	}
+}
+
+// Test_settingsRestored tests the settingsRestored function.
+func Test_settingsRestored(t *testing.T) {
+	t.Parallel()
+
+	sent := n8nsdk.WorkflowSettings{Timezone: n8nsdk.PtrString("America/Manaus")}
+	tests := []struct {
+		name     string
+		workflow *n8nsdk.Workflow
+		sent     n8nsdk.WorkflowSettings
+		want     bool
+	}{
+		{name: "restored value confirmed", workflow: &n8nsdk.Workflow{Settings: sent}, sent: sent, want: true},
+		{name: "error case - failed request", workflow: nil, sent: sent, want: false},
+		{name: "error case - value still DEFAULT", workflow: &n8nsdk.Workflow{Settings: n8nsdk.WorkflowSettings{Timezone: n8nsdk.PtrString(SETTINGS_RESET_VALUE)}}, sent: sent, want: false},
+		{name: "error case - value missing", workflow: &n8nsdk.Workflow{}, sent: sent, want: false},
+		{name: "error case - different value", workflow: &n8nsdk.Workflow{Settings: n8nsdk.WorkflowSettings{Timezone: n8nsdk.PtrString("UTC")}}, sent: sent, want: false},
+		{name: "error case - no previous value to restore", workflow: &n8nsdk.Workflow{Settings: n8nsdk.WorkflowSettings{Timezone: n8nsdk.PtrString("UTC")}}, sent: n8nsdk.WorkflowSettings{}, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, settingsRestored(tt.workflow, tt.sent, []string{settingTimezone}))
+		})
+	}
+}
+
+// Test_errorWorkflowResetHint tests the errorWorkflowResetHint function.
+func Test_errorWorkflowResetHint(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		unsupported []string
+		want        string
+	}{
+		{name: "hint when errorWorkflow is listed", unsupported: []string{"errorWorkflow", "executionOrder"}, want: "set allow_error_workflow_reset = true"},
+		{name: "error case - no hint for other keys", unsupported: []string{"executionOrder"}, want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := errorWorkflowResetHint(tt.unsupported)
+			// Check the hint content.
+			if tt.want == "" {
+				assert.Empty(t, got)
+			} else {
+				assert.Contains(t, got, tt.want)
+			}
+		})
+	}
+}
+
+// Test_resetSettingHelpers tests the key mapping helpers of reset settings.
+func Test_resetSettingHelpers(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		key        string
+		minVersion string
+		hasField   bool
+	}{
+		{name: "errorWorkflow", key: "errorWorkflow", minVersion: "2.5", hasField: true},
+		{name: "timezone", key: "timezone", minVersion: "1.123", hasField: true},
+		{name: "error case - key not reset with DEFAULT", key: "executionOrder", minVersion: "", hasField: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			settings := n8nsdk.WorkflowSettings{}
+			assert.Equal(t, tt.minVersion, resetSettingMinVersion(tt.key))
+			assert.Equal(t, tt.hasField, resetSettingField(&settings, tt.key) != nil)
+		})
+	}
+}
+
 // Test_mapWorkflowProjectID tests the mapWorkflowProjectID function.
 func Test_mapWorkflowProjectID(t *testing.T) {
 	t.Parallel()

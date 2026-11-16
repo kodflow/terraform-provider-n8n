@@ -20,7 +20,7 @@ import (
 )
 
 // WORKFLOW_ATTRIBUTES_SIZE defines the initial capacity for workflow attributes map.
-const WORKFLOW_ATTRIBUTES_SIZE int = 15
+const WORKFLOW_ATTRIBUTES_SIZE int = 16
 
 // Ensure WorkflowResource implements required interfaces.
 var (
@@ -117,6 +117,7 @@ func (r *WorkflowResource) schemaAttributes() map[string]schema.Attribute {
 
 	r.addCoreAttributes(attrs)
 	r.addJSONAttributes(attrs)
+	r.addSettingsOptionAttributes(attrs)
 	r.addMetadataAttributes(attrs)
 
 	// Return schema attributes.
@@ -169,9 +170,20 @@ func (r *WorkflowResource) addJSONAttributes(attrs map[string]schema.Attribute) 
 		Computed:            true,
 	}
 	attrs["settings_json"] = schema.StringAttribute{
-		MarkdownDescription: "Workflow settings as JSON string. Must be valid JSON object.",
+		MarkdownDescription: "Workflow settings as JSON string. Must be valid JSON object. Keys removed from this value are reset in n8n on update: `callerPolicy`, `availableInMCP`, `timezone` (n8n >= 1.123) and, with `allow_error_workflow_reset`, `errorWorkflow` (n8n >= 2.5). On older n8n versions the previous value is restored and the update fails. Other keys cannot be removed through the API and must be kept or reset in the n8n UI.",
 		Optional:            true,
 		Computed:            true,
+	}
+}
+
+// addSettingsOptionAttributes adds the attributes that control how settings_json is applied.
+//
+// Params:
+//   - attrs: attribute map to populate
+func (r *WorkflowResource) addSettingsOptionAttributes(attrs map[string]schema.Attribute) {
+	attrs["allow_error_workflow_reset"] = schema.BoolAttribute{
+		MarkdownDescription: "Allow removing `errorWorkflow` from `settings_json` by resetting it to `DEFAULT`. Requires n8n >= 2.5: older versions store `DEFAULT` as a workflow ID, which skips the workflow's own Error Trigger. The provider checks the update response and restores the previous value when `DEFAULT` is kept; when the response is lost, it warns to check the setting in the n8n UI. Defaults to false, in which case removing `errorWorkflow` fails before any request.",
+		Optional:            true,
 	}
 }
 
@@ -510,8 +522,8 @@ func (r *WorkflowResource) executeUpdateLogic(ctx context.Context, plan, state *
 // Returns:
 //   - *n8nsdk.Workflow: The updated workflow or nil on error
 func (r *WorkflowResource) performUpdateOperations(ctx context.Context, workflowID string, plan, state *models.Resource, diags *diag.Diagnostics) *n8nsdk.Workflow {
-	// Parse JSON fields.
-	nodes, connections, settings := parseWorkflowJSON(plan, diags)
+	// Parse JSON fields and reset settings removed from settings_json.
+	nodes, connections, settings := parseWorkflowUpdateJSON(plan, state, diags)
 	// Check for JSON parsing errors.
 	if diags.HasError() {
 		return nil
@@ -524,10 +536,10 @@ func (r *WorkflowResource) performUpdateOperations(ctx context.Context, workflow
 		return nil
 	}
 
-	// Update workflow content via API.
-	workflow := r.updateWorkflowViaAPI(ctx, workflowID, n8nsdk.Workflow{
+	// Update workflow content via API, restoring resets the n8n version does not support.
+	workflow := r.updateWorkflowWithResetCheck(ctx, workflowID, n8nsdk.Workflow{
 		Name: plan.Name.ValueString(), Nodes: nodes, Connections: connections, Settings: settings,
-	}, diags)
+	}, plan, state, diags)
 	// Check for API error.
 	if diags.HasError() {
 		return nil
