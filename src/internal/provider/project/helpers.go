@@ -6,6 +6,10 @@
 package project
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/kodflow/terraform-provider-n8n/sdk/n8nsdk"
 	"github.com/kodflow/terraform-provider-n8n/src/internal/provider/project/models"
@@ -126,4 +130,50 @@ func mapProjectToItem(project *n8nsdk.Project) models.Item {
 
 	// Return result.
 	return *item
+}
+
+func listAllProjects(ctx context.Context, api n8nsdk.ProjectsAPI) (*n8nsdk.ProjectList, *http.Response, error) {
+	return listProjectsUntil(ctx, api, nil)
+}
+
+func listProjectsUntil(ctx context.Context, api n8nsdk.ProjectsAPI, stop func(n8nsdk.Project) bool) (*n8nsdk.ProjectList, *http.Response, error) {
+	all := &n8nsdk.ProjectList{}
+	cursor := ""
+	seen := map[string]struct{}{}
+
+	for {
+		req := api.ProjectsGet(ctx).Limit(projectsPageSize)
+		if cursor != "" {
+			req = req.Cursor(cursor)
+		}
+
+		page, httpResp, err := req.Execute()
+		if err != nil {
+			return nil, httpResp, err
+		}
+
+		all.Data = append(all.Data, page.Data...)
+
+		if stop != nil {
+			for _, p := range page.Data {
+				if stop(p) {
+					return all, httpResp, nil
+				}
+			}
+		}
+
+		next := page.NextCursor.Get()
+		if next == nil || *next == "" {
+			return all, httpResp, nil
+		}
+		if _, ok := seen[*next]; ok {
+			return nil, httpResp, fmt.Errorf("project list pagination did not advance: cursor %q repeated", *next)
+		}
+		seen[*next] = struct{}{}
+		cursor = *next
+
+		if httpResp != nil && httpResp.Body != nil {
+			httpResp.Body.Close()
+		}
+	}
 }
