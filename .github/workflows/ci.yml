@@ -31,21 +31,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
 
+      # The lint tools are fetched at @latest and follow the newest Go
+      # (ktn-linter's main already declares go 1.27.1). GOTOOLCHAIN=auto only
+      # switched for the top-level module and the install still died on
+      # golang.org/x/sys, and a fixed version would age the same way, so this
+      # job tracks the latest stable Go. A newer Go builds the module fine;
+      # Test & Build keeps go.mod's version.
       - name: Set up Go
         uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
         with:
-          go-version-file: "go.mod"
+          go-version: stable
           cache: true
 
       - name: Install linting tools
-        # setup-go v6 pins GOTOOLCHAIN=local to the go.mod version (1.25.4),
-        # but these tools are fetched at @latest and ktn-linter v1.45.2
-        # already declares go >= 1.26 — with a local-only toolchain the
-        # install aborts and the required "Lint & Format" status never turns
-        # green. `auto` lets go fetch the toolchain a tool asks for; the
-        # module itself still builds against go.mod's version.
-        env:
-          GOTOOLCHAIN: auto
         run: |
           go install github.com/kodflow/ktn-linter/cmd/ktn-linter@latest
           go install golang.org/x/tools/cmd/goimports@latest
@@ -106,30 +104,6 @@ jobs:
           name: coverage-report
           path: bazel-out/_coverage/_coverage_report.dat
           retention-days: 1
-
-  #━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  # JOB 2: COVERAGE UPLOAD (non-blocking, runs in parallel with E2E setup)
-  #━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  coverage-upload:
-    name: Upload Coverage
-    runs-on: ubuntu-latest
-    needs: test-and-build
-    continue-on-error: true
-    steps:
-      - name: Checkout
-        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-
-      - name: Download coverage artifact
-        uses: actions/download-artifact@65a9edc5881444af0b9093a5e628f2fe47ea3b2e # v4.1.7
-        with:
-          name: coverage-report
-          path: coverage
-
-      - name: Upload to Codacy
-        uses: codacy/codacy-coverage-reporter-action@89d6c85cfafaec52c72b6c5e8b2878d33104c699 # v1.3.0
-        with:
-          project-token: ${{ secrets.CODACY_PROJECT_TOKEN }}
-          coverage-reports: coverage/_coverage_report.dat
 
   #━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   # JOB 3: E2E SETUP - Create isolated project (after all quality checks)
