@@ -172,7 +172,7 @@ func (d *ProjectsDataSource) Configure(_ctx context.Context, req datasource.Conf
 func (d *ProjectsDataSource) Read(ctx context.Context, _req datasource.ReadRequest, resp *datasource.ReadResponse) {
 	var data models.DataSources
 
-	projectList, httpResp, err := d.client.APIClient.ProjectsAPI.ProjectsGet(ctx).Execute()
+	projectList, httpResp, err := listAllProjects(ctx, d.client.APIClient.ProjectsAPI)
 	// Close the HTTP response body if it is not nil to prevent resource leaks.
 	if httpResp != nil && httpResp.Body != nil {
 		defer httpResp.Body.Close()

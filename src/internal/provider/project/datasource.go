@@ -167,7 +167,10 @@ func (d *ProjectDataSource) Read(ctx context.Context, req datasource.ReadRequest
 	}
 
 	// List all projects and filter client-side (API limitation).
-	projectList, httpResp, err := d.client.APIClient.ProjectsAPI.ProjectsGet(ctx).Execute()
+	projectList, httpResp, err := listProjectsUntil(ctx, d.client.APIClient.ProjectsAPI, func(p n8nsdk.Project) bool {
+		_, ok := findProjectByIDOrName([]n8nsdk.Project{p}, data.ID, data.Name)
+		return ok
+	})
 	// Close response body if available.
 	if httpResp != nil && httpResp.Body != nil {
 		defer httpResp.Body.Close()

@@ -7,3 +7,5 @@ const (
 	attrName = "name"
 	attrType = "type"
 )
+
+const projectsPageSize float32 = 250

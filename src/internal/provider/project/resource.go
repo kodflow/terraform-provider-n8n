@@ -241,7 +241,7 @@ func (r *ProjectResource) findCreatedProject(
 	plan *models.Resource,
 	resp *resource.CreateResponse,
 ) *n8nsdk.Project {
-	projectList, httpResp, err := r.client.APIClient.ProjectsAPI.ProjectsGet(ctx).Execute()
+	projectList, httpResp, err := listProjectsUntil(ctx, r.client.APIClient.ProjectsAPI, func(p n8nsdk.Project) bool { return p.Name == plan.Name.ValueString() })
 	// Check for non-nil value.
 	if httpResp != nil && httpResp.Body != nil {
 		defer httpResp.Body.Close()
@@ -366,7 +366,7 @@ func (r *ProjectResource) findProjectByID(
 	state *models.Resource,
 	resp *resource.ReadResponse,
 ) *n8nsdk.Project {
-	projectList, httpResp, err := r.client.APIClient.ProjectsAPI.ProjectsGet(ctx).Execute()
+	projectList, httpResp, err := listProjectsUntil(ctx, r.client.APIClient.ProjectsAPI, func(p n8nsdk.Project) bool { return p.Id != nil && *p.Id == state.ID.ValueString() })
 	// Check for non-nil value.
 	if httpResp != nil && httpResp.Body != nil {
 		defer httpResp.Body.Close()
@@ -536,7 +536,7 @@ func (r *ProjectResource) executeProjectUpdate(ctx context.Context, projectID st
 // Returns:
 //   - *n8nsdk.Project: found project or nil if not found
 func (r *ProjectResource) findProjectAfterUpdate(ctx context.Context, projectID string, resp *resource.UpdateResponse) *n8nsdk.Project {
-	projectList, httpResp, err := r.client.APIClient.ProjectsAPI.ProjectsGet(ctx).Execute()
+	projectList, httpResp, err := listProjectsUntil(ctx, r.client.APIClient.ProjectsAPI, func(p n8nsdk.Project) bool { return p.Id != nil && *p.Id == projectID })
 	// Check for non-nil value.
 	if httpResp != nil && httpResp.Body != nil {
 		defer httpResp.Body.Close()

@@ -1,6 +1,10 @@
 package project
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -458,4 +462,161 @@ func BenchmarkMapProjectToItem(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_ = mapProjectToItem(project)
 	}
+}
+
+func Test_listAllProjects(t *testing.T) {
+	t.Parallel()
+
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Query().Get("cursor") {
+		case "":
+			fmt.Fprint(w, `{"data":[{"id":"1","name":"a"},{"id":"2","name":"b"}],"nextCursor":"c2"}`)
+		case "c2":
+			fmt.Fprint(w, `{"data":[{"id":"3","name":"c"}],"nextCursor":"c3"}`)
+		default:
+			fmt.Fprint(w, `{"data":[{"id":"4","name":"d"}],"nextCursor":null}`)
+		}
+	}))
+	defer server.Close()
+
+	cfg := n8nsdk.NewConfiguration()
+	cfg.Servers = n8nsdk.ServerConfigurations{{URL: server.URL}}
+	cfg.HTTPClient = server.Client()
+	api := n8nsdk.NewAPIClient(cfg)
+
+	list, httpResp, err := listAllProjects(context.Background(), api.ProjectsAPI)
+	if httpResp != nil && httpResp.Body != nil {
+		defer httpResp.Body.Close()
+	}
+
+	assert.NoError(t, err)
+	assert.Len(t, list.Data, 4)
+	assert.Equal(t, "d", list.Data[3].Name)
+	assert.Len(t, requests, 3)
+	assert.Contains(t, requests[0], "limit=250")
+	assert.Contains(t, requests[2], "cursor=c3")
+}
+
+func Test_listAllProjects_repeatedCursor(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data":[{"id":"1","name":"a"}],"nextCursor":"same"}`)
+	}))
+	defer server.Close()
+
+	cfg := n8nsdk.NewConfiguration()
+	cfg.Servers = n8nsdk.ServerConfigurations{{URL: server.URL}}
+	cfg.HTTPClient = server.Client()
+	api := n8nsdk.NewAPIClient(cfg)
+
+	list, httpResp, err := listAllProjects(context.Background(), api.ProjectsAPI)
+	if httpResp != nil && httpResp.Body != nil {
+		defer httpResp.Body.Close()
+	}
+
+	assert.Error(t, err)
+	assert.Nil(t, list)
+	assert.Equal(t, 2, calls)
+}
+
+func Test_listAllProjects_laterPageError(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("cursor") == "c2" {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"boom"}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"id":"1","name":"a"}],"nextCursor":"c2"}`)
+	}))
+	defer server.Close()
+
+	cfg := n8nsdk.NewConfiguration()
+	cfg.Servers = n8nsdk.ServerConfigurations{{URL: server.URL}}
+	cfg.HTTPClient = server.Client()
+	api := n8nsdk.NewAPIClient(cfg)
+
+	list, httpResp, err := listAllProjects(context.Background(), api.ProjectsAPI)
+	if httpResp != nil && httpResp.Body != nil {
+		defer httpResp.Body.Close()
+	}
+
+	assert.Error(t, err)
+	assert.Nil(t, list)
+}
+
+func Test_listProjectsUntil_stopsWhenFound(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("cursor") == "c2" {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"boom"}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"id":"1","name":"a"},{"id":"2","name":"b"}],"nextCursor":"c2"}`)
+	}))
+	defer server.Close()
+
+	cfg := n8nsdk.NewConfiguration()
+	cfg.Servers = n8nsdk.ServerConfigurations{{URL: server.URL}}
+	cfg.HTTPClient = server.Client()
+	api := n8nsdk.NewAPIClient(cfg)
+
+	list, httpResp, err := listProjectsUntil(context.Background(), api.ProjectsAPI, func(p n8nsdk.Project) bool {
+		return p.Name == "b"
+	})
+	if httpResp != nil && httpResp.Body != nil {
+		defer httpResp.Body.Close()
+	}
+
+	assert.NoError(t, err)
+	assert.Len(t, list.Data, 2)
+	assert.Equal(t, 1, calls)
+}
+
+func Test_listAllProjects_cursorCycle(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("cursor") {
+		case "":
+			fmt.Fprint(w, `{"data":[{"id":"1","name":"a"}],"nextCursor":"c2"}`)
+		case "c2":
+			fmt.Fprint(w, `{"data":[{"id":"2","name":"b"}],"nextCursor":"c3"}`)
+		default:
+			fmt.Fprint(w, `{"data":[{"id":"3","name":"c"}],"nextCursor":"c2"}`)
+		}
+	}))
+	defer server.Close()
+
+	cfg := n8nsdk.NewConfiguration()
+	cfg.Servers = n8nsdk.ServerConfigurations{{URL: server.URL}}
+	cfg.HTTPClient = server.Client()
+	api := n8nsdk.NewAPIClient(cfg)
+
+	list, httpResp, err := listAllProjects(context.Background(), api.ProjectsAPI)
+	if httpResp != nil && httpResp.Body != nil {
+		defer httpResp.Body.Close()
+	}
+
+	assert.Error(t, err)
+	assert.Nil(t, list)
+	assert.Equal(t, 3, calls)
 }
