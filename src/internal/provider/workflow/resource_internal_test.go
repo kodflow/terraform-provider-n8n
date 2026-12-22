@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -3158,6 +3160,28 @@ func TestWorkflowResource_performUpdateOperations(t *testing.T) {
 			expectError: true,
 		},
 		{
+			name:           "error case - deactivation error stops before the update",
+			workflowID:     "wf-123",
+			planNodesJSON:  `[]`,
+			planConnJSON:   `{}`,
+			planSettJSON:   `{}`,
+			planActive:     types.BoolValue(false),
+			stateActive:    types.BoolValue(true),
+			planProjectID:  types.StringValue("proj-1"),
+			stateProjectID: types.StringValue("proj-1"),
+			setupHandler: func(w http.ResponseWriter, r *http.Request) {
+				// Fail on deactivate endpoint.
+				if r.Method == http.MethodPost && r.URL.Path == "/workflows/wf-123/deactivate" {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				// The update must not run after a failed deactivation.
+				w.WriteHeader(http.StatusTeapot)
+			},
+			expectNil:   true,
+			expectError: true,
+		},
+		{
 			name:           "success case - null project_id no transfer",
 			workflowID:     "wf-123",
 			planNodesJSON:  `[]`,
@@ -3258,6 +3282,269 @@ func TestWorkflowResource_performUpdateOperations(t *testing.T) {
 			} else {
 				assert.False(t, diags.HasError(), "Should not have error")
 			}
+		})
+	}
+}
+
+// activationOrderServer emulates how n8n validates activation: the activate
+// endpoint checks the trigger nodes of the stored version, not the planned one.
+type activationOrderServer struct {
+	mu         sync.Mutex
+	calls      []string
+	active     bool
+	hasTrigger bool
+}
+
+// ServeHTTP records each call and answers like the n8n public API.
+func (s *activationOrderServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.calls = append(s.calls, r.Method+" "+r.URL.Path)
+	w.Header().Set("Content-Type", "application/json")
+
+	switch {
+	case r.Method == http.MethodPut && r.URL.Path == "/workflows/wf-123":
+		var body struct {
+			Nodes []struct {
+				Type string `json:"type"`
+			} `json:"nodes"`
+		}
+		// Reject a body the update endpoint could not parse.
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		s.hasTrigger = false
+		for _, node := range body.Nodes {
+			if node.Type == "n8n-nodes-base.scheduleTrigger" {
+				s.hasTrigger = true
+			}
+		}
+	case r.Method == http.MethodPost && r.URL.Path == "/workflows/wf-123/activate":
+		if !s.hasTrigger {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]any{
+				"message": "Workflow cannot be activated because it has no trigger node. At least one trigger, webhook, or polling node is required.",
+			})
+			return
+		}
+		s.active = true
+	case r.Method == http.MethodPost && r.URL.Path == "/workflows/wf-123/deactivate":
+		s.active = false
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]any{
+		"id":          "wf-123",
+		"name":        "Test Workflow",
+		"active":      s.active,
+		"nodes":       []any{},
+		"connections": map[string]any{},
+		"settings":    map[string]any{},
+	})
+}
+
+// TestWorkflowResource_performUpdateOperations_ActivationOrder verifies that
+// activation runs after the content update and deactivation before it.
+func TestWorkflowResource_performUpdateOperations_ActivationOrder(t *testing.T) {
+	t.Parallel()
+
+	const scheduleNodes string = `[{"name":"Schedule","type":"n8n-nodes-base.scheduleTrigger","position":[0,0]}]`
+	const manualNodes string = `[{"name":"Manual","type":"n8n-nodes-base.manualTrigger","position":[0,0]}]`
+
+	tests := []struct {
+		name         string
+		planNodes    string
+		planActive   bool
+		stateActive  bool
+		storedActive bool
+		storedTrig   bool
+		expectCalls  []string
+		expectActive bool
+		expectError  bool
+	}{
+		{
+			name:         "success case - activates after the update adds the first trigger node",
+			planNodes:    scheduleNodes,
+			planActive:   true,
+			stateActive:  false,
+			storedTrig:   false,
+			expectCalls:  []string{"PUT /workflows/wf-123", "POST /workflows/wf-123/activate"},
+			expectActive: true,
+		},
+		{
+			name:         "success case - deactivates before the update removes the trigger node",
+			planNodes:    manualNodes,
+			planActive:   false,
+			stateActive:  true,
+			storedActive: true,
+			storedTrig:   true,
+			expectCalls:  []string{"POST /workflows/wf-123/deactivate", "PUT /workflows/wf-123"},
+			expectActive: false,
+		},
+		{
+			name:         "success case - no activation change only updates the content",
+			planNodes:    scheduleNodes,
+			planActive:   true,
+			stateActive:  true,
+			storedActive: true,
+			storedTrig:   true,
+			expectCalls:  []string{"PUT /workflows/wf-123"},
+			expectActive: true,
+		},
+		{
+			name:        "error case - activation fails when the stored version has no trigger node",
+			planNodes:   manualNodes,
+			planActive:  true,
+			stateActive: false,
+			storedTrig:  false,
+			expectCalls: []string{"PUT /workflows/wf-123", "POST /workflows/wf-123/activate"},
+			expectError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := &activationOrderServer{active: tt.storedActive, hasTrigger: tt.storedTrig}
+			n8nClient, server := setupTestClient(t, fake.ServeHTTP)
+			defer server.Close()
+
+			r := &WorkflowResource{client: n8nClient}
+			plan := &models.Resource{
+				ID:              types.StringValue("wf-123"),
+				Name:            types.StringValue("Test Workflow"),
+				NodesJSON:       types.StringValue(tt.planNodes),
+				ConnectionsJSON: types.StringValue(`{}`),
+				SettingsJSON:    types.StringValue(`{}`),
+				Active:          types.BoolValue(tt.planActive),
+				ProjectID:       types.StringNull(),
+				Tags:            types.SetNull(types.StringType),
+			}
+			state := &models.Resource{
+				ID:        types.StringValue("wf-123"),
+				Active:    types.BoolValue(tt.stateActive),
+				ProjectID: types.StringNull(),
+			}
+			diags := &diag.Diagnostics{}
+
+			result := r.performUpdateOperations(context.Background(), "wf-123", plan, state, diags)
+
+			fake.mu.Lock()
+			calls := slices.Clone(fake.calls)
+			fake.mu.Unlock()
+			assert.Equal(t, tt.expectCalls, calls, "API calls should run in this order")
+
+			if tt.expectError {
+				assert.True(t, diags.HasError(), "Should have error")
+				assert.Nil(t, result, "Should return nil")
+				return
+			}
+
+			assert.False(t, diags.HasError(), "Should not have error: %v", diags)
+			if assert.NotNil(t, result, "Should return workflow") {
+				assert.Equal(t, tt.expectActive, result.GetActive(), "Returned workflow should match the planned status")
+			}
+		})
+	}
+}
+
+// TestWorkflowResource_updateWorkflowContent verifies that each failure stops
+// the remaining calls around the content update.
+func TestWorkflowResource_updateWorkflowContent(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		planNodes   string
+		planActive  bool
+		stateActive bool
+		failPath    string
+		expectCalls []string
+		expectError bool
+	}{
+		{
+			name:        "success case - deactivates, then updates",
+			planNodes:   `[]`,
+			planActive:  false,
+			stateActive: true,
+			expectCalls: []string{"POST /workflows/wf-123/deactivate", "PUT /workflows/wf-123"},
+		},
+		{
+			name:        "error case - invalid nodes JSON calls no endpoint",
+			planNodes:   `{invalid`,
+			planActive:  true,
+			stateActive: false,
+			expectCalls: nil,
+			expectError: true,
+		},
+		{
+			name:        "error case - failed deactivation skips the update",
+			planNodes:   `[]`,
+			planActive:  false,
+			stateActive: true,
+			failPath:    "/workflows/wf-123/deactivate",
+			expectCalls: []string{"POST /workflows/wf-123/deactivate"},
+			expectError: true,
+		},
+		{
+			name:        "error case - failed update skips the activation",
+			planNodes:   `[]`,
+			planActive:  true,
+			stateActive: false,
+			failPath:    "/workflows/wf-123",
+			expectCalls: []string{"PUT /workflows/wf-123"},
+			expectError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := &activationOrderServer{active: tt.stateActive, hasTrigger: true}
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// Fail the configured endpoint after recording the call.
+				if r.URL.Path == tt.failPath {
+					fake.mu.Lock()
+					fake.calls = append(fake.calls, r.Method+" "+r.URL.Path)
+					fake.mu.Unlock()
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				fake.ServeHTTP(w, r)
+			})
+			n8nClient, server := setupTestClient(t, handler)
+			defer server.Close()
+
+			r := &WorkflowResource{client: n8nClient}
+			plan := &models.Resource{
+				ID:              types.StringValue("wf-123"),
+				Name:            types.StringValue("Test Workflow"),
+				NodesJSON:       types.StringValue(tt.planNodes),
+				ConnectionsJSON: types.StringValue(`{}`),
+				SettingsJSON:    types.StringValue(`{}`),
+				Active:          types.BoolValue(tt.planActive),
+			}
+			state := &models.Resource{
+				ID:     types.StringValue("wf-123"),
+				Active: types.BoolValue(tt.stateActive),
+			}
+			diags := &diag.Diagnostics{}
+
+			result := r.updateWorkflowContent(context.Background(), "wf-123", plan, state, diags)
+
+			fake.mu.Lock()
+			calls := slices.Clone(fake.calls)
+			fake.mu.Unlock()
+			assert.Equal(t, tt.expectCalls, calls, "API calls should stop at the first failure")
+			assert.Equal(t, tt.expectError, diags.HasError())
+			assert.Equal(t, tt.expectError, result == nil)
 		})
 	}
 }

@@ -1193,6 +1193,170 @@ func TestWorkflowResource_handleWorkflowActivation(t *testing.T) {
 	}
 }
 
+// TestWorkflowResource_deactivateBeforeUpdate tests that only a requested
+// deactivation calls the API before the content update.
+func TestWorkflowResource_deactivateBeforeUpdate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		planActive  types.Bool
+		stateActive types.Bool
+		status      int
+		expectCalls []string
+		expectError bool
+	}{
+		{
+			name:        "deactivation requested calls the deactivate endpoint",
+			planActive:  types.BoolValue(false),
+			stateActive: types.BoolValue(true),
+			status:      http.StatusOK,
+			expectCalls: []string{"/workflows/wf-123/deactivate"},
+		},
+		{
+			name:        "activation requested is left for after the update",
+			planActive:  types.BoolValue(true),
+			stateActive: types.BoolValue(false),
+			status:      http.StatusOK,
+			expectCalls: nil,
+		},
+		{
+			name:        "no activation change does not call the API",
+			planActive:  types.BoolValue(false),
+			stateActive: types.BoolValue(false),
+			status:      http.StatusOK,
+			expectCalls: nil,
+		},
+		{
+			name:        "error case - deactivate endpoint fails",
+			planActive:  types.BoolValue(false),
+			stateActive: types.BoolValue(true),
+			status:      http.StatusInternalServerError,
+			expectCalls: []string{"/workflows/wf-123/deactivate"},
+			expectError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var calls []string
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls = append(calls, r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				json.NewEncoder(w).Encode(map[string]any{
+					"id":          "wf-123",
+					"name":        "Test Workflow",
+					"active":      false,
+					"nodes":       []any{},
+					"connections": map[string]any{},
+					"settings":    map[string]any{},
+				})
+			})
+			n8nClient, server := setupTestClientForHelpers(t, handler)
+			defer server.Close()
+
+			r := &WorkflowResource{client: n8nClient}
+			plan := &models.Resource{ID: types.StringValue("wf-123"), Active: tt.planActive}
+			state := &models.Resource{ID: types.StringValue("wf-123"), Active: tt.stateActive}
+			diags := &diag.Diagnostics{}
+
+			r.deactivateBeforeUpdate(context.Background(), plan, state, diags)
+
+			assert.Equal(t, tt.expectCalls, calls)
+			assert.Equal(t, tt.expectError, diags.HasError())
+		})
+	}
+}
+
+// TestWorkflowResource_activateAfterUpdate tests that only a requested
+// activation calls the API after the content update and marks the workflow active.
+func TestWorkflowResource_activateAfterUpdate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		planActive   types.Bool
+		stateActive  types.Bool
+		status       int
+		expectCalls  []string
+		expectActive bool
+		expectError  bool
+	}{
+		{
+			name:         "activation requested calls the activate endpoint and marks the workflow active",
+			planActive:   types.BoolValue(true),
+			stateActive:  types.BoolValue(false),
+			status:       http.StatusOK,
+			expectCalls:  []string{"/workflows/wf-123/activate"},
+			expectActive: true,
+		},
+		{
+			name:         "deactivation requested is not handled after the update",
+			planActive:   types.BoolValue(false),
+			stateActive:  types.BoolValue(true),
+			status:       http.StatusOK,
+			expectCalls:  nil,
+			expectActive: false,
+		},
+		{
+			name:         "no activation change does not call the API",
+			planActive:   types.BoolValue(true),
+			stateActive:  types.BoolValue(true),
+			status:       http.StatusOK,
+			expectCalls:  nil,
+			expectActive: false,
+		},
+		{
+			name:         "error case - activate endpoint fails and the workflow stays inactive",
+			planActive:   types.BoolValue(true),
+			stateActive:  types.BoolValue(false),
+			status:       http.StatusBadRequest,
+			expectCalls:  []string{"/workflows/wf-123/activate"},
+			expectActive: false,
+			expectError:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var calls []string
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls = append(calls, r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				json.NewEncoder(w).Encode(map[string]any{
+					"id":          "wf-123",
+					"name":        "Test Workflow",
+					"active":      true,
+					"nodes":       []any{},
+					"connections": map[string]any{},
+					"settings":    map[string]any{},
+				})
+			})
+			n8nClient, server := setupTestClientForHelpers(t, handler)
+			defer server.Close()
+
+			r := &WorkflowResource{client: n8nClient}
+			plan := &models.Resource{ID: types.StringValue("wf-123"), Active: tt.planActive}
+			state := &models.Resource{ID: types.StringValue("wf-123"), Active: tt.stateActive}
+			workflow := &n8nsdk.Workflow{}
+			workflow.SetActive(false)
+			diags := &diag.Diagnostics{}
+
+			r.activateAfterUpdate(context.Background(), plan, state, workflow, diags)
+
+			assert.Equal(t, tt.expectCalls, calls)
+			assert.Equal(t, tt.expectError, diags.HasError())
+			assert.Equal(t, tt.expectActive, workflow.GetActive())
+		})
+	}
+}
+
 // TestUpdateWorkflowTags tests the updateWorkflowTags receiver method.
 // Note: Full integration testing is done in resource_test.go.
 // This test ensures the function exists and covers the early return paths.

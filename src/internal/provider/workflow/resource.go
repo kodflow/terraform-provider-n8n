@@ -510,25 +510,9 @@ func (r *WorkflowResource) executeUpdateLogic(ctx context.Context, plan, state *
 // Returns:
 //   - *n8nsdk.Workflow: The updated workflow or nil on error
 func (r *WorkflowResource) performUpdateOperations(ctx context.Context, workflowID string, plan, state *models.Resource, diags *diag.Diagnostics) *n8nsdk.Workflow {
-	// Parse JSON fields.
-	nodes, connections, settings := parseWorkflowJSON(plan, diags)
-	// Check for JSON parsing errors.
-	if diags.HasError() {
-		return nil
-	}
-
-	// Handle activation change.
-	r.handleWorkflowActivation(ctx, plan, state, diags)
-	// Check for activation errors.
-	if diags.HasError() {
-		return nil
-	}
-
-	// Update workflow content via API.
-	workflow := r.updateWorkflowViaAPI(ctx, workflowID, n8nsdk.Workflow{
-		Name: plan.Name.ValueString(), Nodes: nodes, Connections: connections, Settings: settings,
-	}, diags)
-	// Check for API error.
+	// Update workflow content and activation status.
+	workflow := r.updateWorkflowContent(ctx, workflowID, plan, state, diags)
+	// Check for content or activation errors.
 	if diags.HasError() {
 		return nil
 	}
@@ -553,6 +537,54 @@ func (r *WorkflowResource) performUpdateOperations(ctx context.Context, workflow
 	}
 
 	// Return current workflow.
+	return workflow
+}
+
+// updateWorkflowContent updates the workflow content and changes its activation
+// status around the update: deactivation runs before it and activation after it,
+// because n8n validates the trigger nodes of the stored version on activation.
+//
+// Params:
+//   - ctx: Context for the request
+//   - workflowID: The workflow identifier
+//   - plan: The planned resource data
+//   - state: The current resource state
+//   - diags: Diagnostics for error reporting
+//
+// Returns:
+//   - *n8nsdk.Workflow: The updated workflow or nil on error
+func (r *WorkflowResource) updateWorkflowContent(ctx context.Context, workflowID string, plan, state *models.Resource, diags *diag.Diagnostics) *n8nsdk.Workflow {
+	// Parse JSON fields.
+	nodes, connections, settings := parseWorkflowJSON(plan, diags)
+	// Check for JSON parsing errors.
+	if diags.HasError() {
+		return nil
+	}
+
+	// Deactivate before the content update so the previous version stops first.
+	r.deactivateBeforeUpdate(ctx, plan, state, diags)
+	// Check for deactivation errors.
+	if diags.HasError() {
+		return nil
+	}
+
+	// Update workflow content via API.
+	workflow := r.updateWorkflowViaAPI(ctx, workflowID, n8nsdk.Workflow{
+		Name: plan.Name.ValueString(), Nodes: nodes, Connections: connections, Settings: settings,
+	}, diags)
+	// Check for API error.
+	if diags.HasError() {
+		return nil
+	}
+
+	// Activate once the new content is stored.
+	r.activateAfterUpdate(ctx, plan, state, workflow, diags)
+	// Check for activation errors.
+	if diags.HasError() {
+		return nil
+	}
+
+	// Return updated workflow.
 	return workflow
 }
 

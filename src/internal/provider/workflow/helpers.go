@@ -369,6 +369,59 @@ func (r *WorkflowResource) handleWorkflowActivation(ctx context.Context, plan, s
 	}
 }
 
+// deactivateBeforeUpdate deactivates the workflow before its content is updated.
+// The previous version stops running before the new one is stored.
+//
+// Params:
+//   - ctx: Context for the API call
+//   - plan: The desired workflow state
+//   - state: The current workflow state
+//   - diags: Diagnostics for error reporting
+//
+// Returns:
+//   - None: Deactivates the workflow via API when requested
+func (r *WorkflowResource) deactivateBeforeUpdate(ctx context.Context, plan, state *models.Resource, diags *diag.Diagnostics) {
+	// Only a requested deactivation runs before the update.
+	if !isActivationChanged(plan, state) || plan.Active.ValueBool() {
+		// Return without calling the API.
+		return
+	}
+
+	r.handleWorkflowActivation(ctx, plan, state, diags)
+}
+
+// activateAfterUpdate activates the workflow once its new content is stored.
+// n8n validates the trigger nodes of the stored version, so activating before
+// the update checks the previous nodes and fails when only the new version
+// has a trigger node.
+//
+// Params:
+//   - ctx: Context for the API call
+//   - plan: The desired workflow state
+//   - state: The current workflow state
+//   - workflow: The workflow returned by the update, marked active on success
+//   - diags: Diagnostics for error reporting
+//
+// Returns:
+//   - None: Activates the workflow via API when requested
+func (r *WorkflowResource) activateAfterUpdate(ctx context.Context, plan, state *models.Resource, workflow *n8nsdk.Workflow, diags *diag.Diagnostics) {
+	// Only a requested activation runs after the update.
+	if !isActivationChanged(plan, state) || !plan.Active.ValueBool() {
+		// Return without calling the API.
+		return
+	}
+
+	r.handleWorkflowActivation(ctx, plan, state, diags)
+	// Keep the update response unchanged when activation fails.
+	if diags.HasError() {
+		// Return with error.
+		return
+	}
+
+	// The update response was built while the workflow was still inactive.
+	workflow.SetActive(true)
+}
+
 // isActivationChanged checks if the workflow activation status has changed.
 //
 // Params:
