@@ -19,6 +19,10 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// helperEmptyResponse is a pseudo status asking helperWorkflowResponse for an
+// HTTP 200 response without a body.
+const helperEmptyResponse int = -1
+
 // setupTestClientForHelpers creates a test N8nClient with httptest server.
 func setupTestClientForHelpers(t *testing.T, handler http.HandlerFunc) (*client.N8nClient, *httptest.Server) {
 	t.Helper()
@@ -1225,9 +1229,58 @@ func Test_resetPendingActivation(t *testing.T) {
 	}
 }
 
+// TestWorkflowResource_fetchWorkflow tests that a read never returns a nil
+// workflow without an error.
+func TestWorkflowResource_fetchWorkflow(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		status      int
+		expectError bool
+	}{
+		{name: "populated response returns the workflow", status: http.StatusOK},
+		{name: "error case - empty response returns an error", status: helperEmptyResponse, expectError: true},
+		{name: "error case - API error returns an error", status: http.StatusNotFound, expectError: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				helperWorkflowResponse(w, tt.status, true, 1)
+			})
+			n8nClient, server := setupTestClientForHelpers(t, handler)
+			defer server.Close()
+
+			r := &WorkflowResource{client: n8nClient}
+			workflow, err := r.fetchWorkflow(context.Background(), "wf-123")
+
+			if tt.expectError {
+				assert.Error(t, err)
+				// An empty response is reported with the sentinel error.
+				if tt.status == helperEmptyResponse {
+					assert.ErrorIs(t, err, errEmptyWorkflowResponse)
+				}
+				return
+			}
+			assert.NoError(t, err)
+			if assert.NotNil(t, workflow) {
+				assert.True(t, workflow.GetActive())
+			}
+		})
+	}
+}
+
 // helperWorkflowResponse writes a workflow body accepted by the SDK decoder.
 func helperWorkflowResponse(w http.ResponseWriter, status int, active bool, triggerCount int) {
 	w.Header().Set("Content-Type", "application/json")
+	// An empty body decodes into a nil workflow without an error.
+	if status == helperEmptyResponse {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(map[string]any{
 		"id":           "wf-123",
@@ -1301,6 +1354,16 @@ func TestWorkflowResource_deactivateBeforeUpdate(t *testing.T) {
 			getActive:    false,
 			expectCalls:  []string{"POST /workflows/wf-123/deactivate", "GET /workflows/wf-123"},
 			expectActive: types.BoolValue(false),
+			expectError:  true,
+		},
+		{
+			name:         "error case - empty read after a failed deactivation keeps the previous status",
+			planActive:   types.BoolValue(false),
+			stateActive:  types.BoolValue(true),
+			status:       http.StatusInternalServerError,
+			getCode:      helperEmptyResponse,
+			expectCalls:  []string{"POST /workflows/wf-123/deactivate", "GET /workflows/wf-123"},
+			expectActive: types.BoolValue(true),
 			expectError:  true,
 		},
 		{
@@ -1405,6 +1468,28 @@ func TestWorkflowResource_activateAfterUpdate(t *testing.T) {
 			expectResult:  "input",
 			expectActive:  types.BoolValue(true),
 			expectWarning: true,
+		},
+		{
+			name:          "empty read after activation warns and returns the update response marked active",
+			planActive:    types.BoolValue(true),
+			stateActive:   types.BoolValue(false),
+			activateCode:  http.StatusOK,
+			getCode:       helperEmptyResponse,
+			expectCalls:   []string{"POST /workflows/wf-123/activate", "GET /workflows/wf-123"},
+			expectResult:  "input",
+			expectActive:  types.BoolValue(true),
+			expectWarning: true,
+		},
+		{
+			name:         "error case - empty read after a failed activation keeps the previous status",
+			planActive:   types.BoolValue(true),
+			stateActive:  types.BoolValue(false),
+			activateCode: http.StatusInternalServerError,
+			getCode:      helperEmptyResponse,
+			expectCalls:  []string{"POST /workflows/wf-123/activate", "GET /workflows/wf-123"},
+			expectResult: "nil",
+			expectActive: types.BoolValue(false),
+			expectError:  true,
 		},
 		{
 			name:         "error case - failed activation reads the workflow still inactive",
