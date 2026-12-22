@@ -458,6 +458,8 @@ func (r *WorkflowResource) Update(ctx context.Context, req resource.UpdateReques
 
 	// Execute update logic
 	if !r.executeUpdateLogic(ctx, plan, state, resp) {
+		// Keep the activation status n8n still has when an activation change failed.
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(attrActive), plan.Active)...)
 		// Return with error.
 		return
 	}
@@ -578,7 +580,7 @@ func (r *WorkflowResource) updateWorkflowContent(ctx context.Context, workflowID
 	}
 
 	// Activate once the new content is stored.
-	r.activateAfterUpdate(ctx, plan, state, workflow, diags)
+	workflow = r.activateAfterUpdate(ctx, plan, state, workflow, diags)
 	// Check for activation errors.
 	if diags.HasError() {
 		return nil

@@ -388,6 +388,10 @@ func (r *WorkflowResource) deactivateBeforeUpdate(ctx context.Context, plan, sta
 	}
 
 	r.handleWorkflowActivation(ctx, plan, state, diags)
+	// The workflow is still active on the server when deactivation fails.
+	if diags.HasError() {
+		plan.Active = state.Active
+	}
 }
 
 // activateAfterUpdate activates the workflow once its new content is stored.
@@ -397,29 +401,64 @@ func (r *WorkflowResource) deactivateBeforeUpdate(ctx context.Context, plan, sta
 //
 // Params:
 //   - ctx: Context for the API call
-//   - plan: The desired workflow state
+//   - plan: The desired workflow state, reset to the current status on failure
 //   - state: The current workflow state
-//   - workflow: The workflow returned by the update, marked active on success
+//   - workflow: The workflow returned by the update
 //   - diags: Diagnostics for error reporting
 //
 // Returns:
-//   - None: Activates the workflow via API when requested
-func (r *WorkflowResource) activateAfterUpdate(ctx context.Context, plan, state *models.Resource, workflow *n8nsdk.Workflow, diags *diag.Diagnostics) {
+//   - *n8nsdk.Workflow: The workflow to map into state, or nil on error
+func (r *WorkflowResource) activateAfterUpdate(ctx context.Context, plan, state *models.Resource, workflow *n8nsdk.Workflow, diags *diag.Diagnostics) *n8nsdk.Workflow {
 	// Only a requested activation runs after the update.
 	if !isActivationChanged(plan, state) || !plan.Active.ValueBool() {
-		// Return without calling the API.
-		return
+		// Return the update response unchanged.
+		return workflow
 	}
 
 	r.handleWorkflowActivation(ctx, plan, state, diags)
-	// Keep the update response unchanged when activation fails.
+	// The workflow stays inactive on the server when activation fails.
 	if diags.HasError() {
+		plan.Active = state.Active
 		// Return with error.
-		return
+		return nil
 	}
 
-	// The update response was built while the workflow was still inactive.
-	workflow.SetActive(true)
+	// Return the workflow as stored after activation.
+	return r.refetchAfterActivation(ctx, plan.ID.ValueString(), workflow, diags)
+}
+
+// refetchAfterActivation reads the workflow again after activation.
+// The update response predates activation, which also changes server fields
+// such as the trigger count and the update timestamp.
+//
+// Params:
+//   - ctx: Context for the API call
+//   - workflowID: The workflow identifier
+//   - workflow: The workflow returned by the update, used if the read fails
+//   - diags: Diagnostics for error reporting
+//
+// Returns:
+//   - *n8nsdk.Workflow: The workflow read after activation, or the marked update response
+func (r *WorkflowResource) refetchAfterActivation(ctx context.Context, workflowID string, workflow *n8nsdk.Workflow, diags *diag.Diagnostics) *n8nsdk.Workflow {
+	activated, httpResp, err := r.client.APIClient.WorkflowAPI.WorkflowsIdGet(ctx, workflowID).Execute()
+	// Check for non-nil value.
+	if httpResp != nil && httpResp.Body != nil {
+		defer httpResp.Body.Close()
+	}
+
+	// Activation already succeeded, so a failed read only leaves metadata stale.
+	if err != nil {
+		diags.AddWarning(
+			"Could not re-fetch workflow after activation",
+			fmt.Sprintf("Workflow ID %s was activated, but re-fetching it failed: %s\nComputed fields such as trigger_count and updated_at keep the values from the update until the next refresh.", workflowID, err.Error()),
+		)
+		workflow.SetActive(true)
+		// Return the update response marked active.
+		return workflow
+	}
+
+	// Return the workflow read after activation.
+	return activated
 }
 
 // isActivationChanged checks if the workflow activation status has changed.

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
@@ -3152,9 +3153,16 @@ func TestWorkflowResource_performUpdateOperations(t *testing.T) {
 					w.WriteHeader(http.StatusInternalServerError)
 					return
 				}
+				// The update succeeds, so the activation is reached.
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
-				json.NewEncoder(w).Encode(map[string]any{"id": "wf-123"})
+				json.NewEncoder(w).Encode(map[string]any{
+					"id":          "wf-123",
+					"name":        "Test Workflow",
+					"nodes":       []any{},
+					"connections": map[string]any{},
+					"settings":    map[string]any{},
+				})
 			},
 			expectNil:   true,
 			expectError: true,
@@ -3289,10 +3297,11 @@ func TestWorkflowResource_performUpdateOperations(t *testing.T) {
 // activationOrderServer emulates how n8n validates activation: the activate
 // endpoint checks the trigger nodes of the stored version, not the planned one.
 type activationOrderServer struct {
-	mu         sync.Mutex
-	calls      []string
-	active     bool
-	hasTrigger bool
+	mu           sync.Mutex
+	calls        []string
+	active       bool
+	hasTrigger   bool
+	triggerCount int
 }
 
 // ServeHTTP records each call and answers like the n8n public API.
@@ -3330,8 +3339,12 @@ func (s *activationOrderServer) ServeHTTP(w http.ResponseWriter, r *http.Request
 			return
 		}
 		s.active = true
+		// Like n8n, activation recomputes the trigger count after the update response.
+		s.triggerCount = 1
 	case r.Method == http.MethodPost && r.URL.Path == "/workflows/wf-123/deactivate":
 		s.active = false
+		s.triggerCount = 0
+	case r.Method == http.MethodGet && r.URL.Path == "/workflows/wf-123":
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -3339,12 +3352,13 @@ func (s *activationOrderServer) ServeHTTP(w http.ResponseWriter, r *http.Request
 
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(map[string]any{
-		"id":          "wf-123",
-		"name":        "Test Workflow",
-		"active":      s.active,
-		"nodes":       []any{},
-		"connections": map[string]any{},
-		"settings":    map[string]any{},
+		"id":           "wf-123",
+		"name":         "Test Workflow",
+		"active":       s.active,
+		"triggerCount": s.triggerCount,
+		"nodes":        []any{},
+		"connections":  map[string]any{},
+		"settings":     map[string]any{},
 	})
 }
 
@@ -3365,6 +3379,7 @@ func TestWorkflowResource_performUpdateOperations_ActivationOrder(t *testing.T) 
 		storedTrig   bool
 		expectCalls  []string
 		expectActive bool
+		expectCount  float32
 		expectError  bool
 	}{
 		{
@@ -3373,8 +3388,9 @@ func TestWorkflowResource_performUpdateOperations_ActivationOrder(t *testing.T) 
 			planActive:   true,
 			stateActive:  false,
 			storedTrig:   false,
-			expectCalls:  []string{"PUT /workflows/wf-123", "POST /workflows/wf-123/activate"},
+			expectCalls:  []string{"PUT /workflows/wf-123", "POST /workflows/wf-123/activate", "GET /workflows/wf-123"},
 			expectActive: true,
+			expectCount:  1,
 		},
 		{
 			name:         "success case - deactivates before the update removes the trigger node",
@@ -3395,6 +3411,7 @@ func TestWorkflowResource_performUpdateOperations_ActivationOrder(t *testing.T) 
 			storedTrig:   true,
 			expectCalls:  []string{"PUT /workflows/wf-123"},
 			expectActive: true,
+			expectCount:  1,
 		},
 		{
 			name:        "error case - activation fails when the stored version has no trigger node",
@@ -3412,6 +3429,10 @@ func TestWorkflowResource_performUpdateOperations_ActivationOrder(t *testing.T) 
 			t.Parallel()
 
 			fake := &activationOrderServer{active: tt.storedActive, hasTrigger: tt.storedTrig}
+			// An active workflow with a trigger already has its trigger counted.
+			if tt.storedActive && tt.storedTrig {
+				fake.triggerCount = 1
+			}
 			n8nClient, server := setupTestClient(t, fake.ServeHTTP)
 			defer server.Close()
 
@@ -3449,7 +3470,122 @@ func TestWorkflowResource_performUpdateOperations_ActivationOrder(t *testing.T) 
 			assert.False(t, diags.HasError(), "Should not have error: %v", diags)
 			if assert.NotNil(t, result, "Should return workflow") {
 				assert.Equal(t, tt.expectActive, result.GetActive(), "Returned workflow should match the planned status")
+				if assert.NotNil(t, result.TriggerCount) {
+					assert.InDelta(t, tt.expectCount, *result.TriggerCount, 0, "Returned workflow should carry the count computed on activation")
+				}
 			}
+		})
+	}
+}
+
+// workflowTFValue builds a full workflow object value for UpdateRequest tests.
+func workflowTFValue(t *testing.T, active bool, nodesJSON string, tagIDs []string) tftypes.Value {
+	t.Helper()
+
+	tagValues := make([]tftypes.Value, 0, len(tagIDs))
+	for _, id := range tagIDs {
+		tagValues = append(tagValues, tftypes.NewValue(tftypes.String, id))
+	}
+	tags := tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil)
+	if len(tagValues) > 0 {
+		tags = tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, tagValues)
+	}
+
+	return tftypes.NewValue(createTestSchema(t).Type().TerraformType(context.Background()), map[string]tftypes.Value{
+		"id":               tftypes.NewValue(tftypes.String, "wf-123"),
+		"name":             tftypes.NewValue(tftypes.String, "Test Workflow"),
+		"active":           tftypes.NewValue(tftypes.Bool, active),
+		"tags":             tags,
+		"project_id":       tftypes.NewValue(tftypes.String, nil),
+		"nodes_json":       tftypes.NewValue(tftypes.String, nodesJSON),
+		"connections_json": tftypes.NewValue(tftypes.String, "{}"),
+		"settings_json":    tftypes.NewValue(tftypes.String, "{}"),
+		"created_at":       tftypes.NewValue(tftypes.String, nil),
+		"updated_at":       tftypes.NewValue(tftypes.String, nil),
+		"version_id":       tftypes.NewValue(tftypes.String, nil),
+		"is_archived":      tftypes.NewValue(tftypes.Bool, nil),
+		"trigger_count":    tftypes.NewValue(tftypes.Number, nil),
+		"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+		"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+	})
+}
+
+// TestWorkflowResource_Update_ActiveOnFailure verifies that a failed activation
+// change writes the status n8n still has into the response state, while other
+// failures keep the planned status.
+func TestWorkflowResource_Update_ActiveOnFailure(t *testing.T) {
+	t.Parallel()
+
+	const scheduleNodes string = `[{"name":"Schedule","type":"n8n-nodes-base.scheduleTrigger","position":[0,0]}]`
+	const manualNodes string = `[{"name":"Manual","type":"n8n-nodes-base.manualTrigger","position":[0,0]}]`
+
+	tests := []struct {
+		name         string
+		planActive   bool
+		stateActive  bool
+		planNodes    string
+		storedTrig   bool
+		tagIDs       []string
+		expectActive bool
+	}{
+		{
+			name:         "error case - failed activation after the update keeps active false",
+			planActive:   true,
+			stateActive:  false,
+			planNodes:    manualNodes,
+			storedTrig:   false,
+			expectActive: false,
+		},
+		{
+			name:         "error case - failed deactivation keeps active true",
+			planActive:   false,
+			stateActive:  true,
+			planNodes:    manualNodes,
+			storedTrig:   true,
+			expectActive: true,
+		},
+		{
+			name:         "error case - failed tag update after activation keeps the planned active true",
+			planActive:   true,
+			stateActive:  false,
+			planNodes:    scheduleNodes,
+			storedTrig:   false,
+			tagIDs:       []string{"tag-1"},
+			expectActive: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := &activationOrderServer{active: tt.stateActive, hasTrigger: tt.storedTrig}
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// The deactivate endpoint fails in the deactivation case.
+				if r.URL.Path == "/workflows/wf-123/deactivate" {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				fake.ServeHTTP(w, r)
+			})
+			n8nClient, server := setupTestClient(t, handler)
+			defer server.Close()
+
+			r := &WorkflowResource{client: n8nClient}
+			testSchema := createTestSchema(t)
+			planned := workflowTFValue(t, tt.planActive, tt.planNodes, tt.tagIDs)
+			req := resource.UpdateRequest{
+				Plan:  tfsdk.Plan{Raw: planned, Schema: testSchema},
+				State: tfsdk.State{Raw: workflowTFValue(t, tt.stateActive, `[]`, tt.tagIDs), Schema: testSchema},
+			}
+			resp := resource.UpdateResponse{State: tfsdk.State{Raw: planned.Copy(), Schema: testSchema}}
+
+			r.Update(context.Background(), req, &resp)
+
+			assert.True(t, resp.Diagnostics.HasError(), "Update should fail")
+			var active types.Bool
+			resp.State.GetAttribute(context.Background(), path.Root("active"), &active)
+			assert.Equal(t, types.BoolValue(tt.expectActive), active, "Response state should hold the status n8n has")
 		})
 	}
 }
