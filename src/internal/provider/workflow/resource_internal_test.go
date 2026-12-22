@@ -3419,7 +3419,7 @@ func TestWorkflowResource_performUpdateOperations_ActivationOrder(t *testing.T) 
 			planActive:  true,
 			stateActive: false,
 			storedTrig:  false,
-			expectCalls: []string{"PUT /workflows/wf-123", "POST /workflows/wf-123/activate"},
+			expectCalls: []string{"PUT /workflows/wf-123", "POST /workflows/wf-123/activate", "GET /workflows/wf-123"},
 			expectError: true,
 		},
 	}
@@ -3652,7 +3652,7 @@ func TestWorkflowResource_updateWorkflowContent(t *testing.T) {
 			planActive:  false,
 			stateActive: true,
 			failPath:    "/workflows/wf-123/deactivate",
-			expectCalls: []string{"POST /workflows/wf-123/deactivate"},
+			expectCalls: []string{"POST /workflows/wf-123/deactivate", "GET /workflows/wf-123"},
 			expectPlan:  true,
 			expectError: true,
 		},

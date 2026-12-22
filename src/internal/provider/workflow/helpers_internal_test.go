@@ -1241,7 +1241,8 @@ func helperWorkflowResponse(w http.ResponseWriter, status int, active bool, trig
 }
 
 // TestWorkflowResource_deactivateBeforeUpdate tests that only a requested
-// deactivation calls the API before the content update.
+// deactivation calls the API before the content update, and that a failed
+// call leaves plan.Active at the status read from n8n.
 func TestWorkflowResource_deactivateBeforeUpdate(t *testing.T) {
 	t.Parallel()
 
@@ -1250,6 +1251,8 @@ func TestWorkflowResource_deactivateBeforeUpdate(t *testing.T) {
 		planActive   types.Bool
 		stateActive  types.Bool
 		status       int
+		getCode      int
+		getActive    bool
 		expectCalls  []string
 		expectActive types.Bool
 		expectError  bool
@@ -1279,11 +1282,34 @@ func TestWorkflowResource_deactivateBeforeUpdate(t *testing.T) {
 			expectActive: types.BoolValue(false),
 		},
 		{
-			name:         "error case - failed deactivation keeps the workflow active in the plan",
+			name:         "error case - failed deactivation reads the workflow still active",
 			planActive:   types.BoolValue(false),
 			stateActive:  types.BoolValue(true),
 			status:       http.StatusInternalServerError,
-			expectCalls:  []string{"POST /workflows/wf-123/deactivate"},
+			getCode:      http.StatusOK,
+			getActive:    true,
+			expectCalls:  []string{"POST /workflows/wf-123/deactivate", "GET /workflows/wf-123"},
+			expectActive: types.BoolValue(true),
+			expectError:  true,
+		},
+		{
+			name:         "error case - deactivation applied despite the error reads the workflow inactive",
+			planActive:   types.BoolValue(false),
+			stateActive:  types.BoolValue(true),
+			status:       http.StatusInternalServerError,
+			getCode:      http.StatusOK,
+			getActive:    false,
+			expectCalls:  []string{"POST /workflows/wf-123/deactivate", "GET /workflows/wf-123"},
+			expectActive: types.BoolValue(false),
+			expectError:  true,
+		},
+		{
+			name:         "error case - failed read after a failed deactivation keeps the previous status",
+			planActive:   types.BoolValue(false),
+			stateActive:  types.BoolValue(true),
+			status:       http.StatusInternalServerError,
+			getCode:      http.StatusInternalServerError,
+			expectCalls:  []string{"POST /workflows/wf-123/deactivate", "GET /workflows/wf-123"},
 			expectActive: types.BoolValue(true),
 			expectError:  true,
 		},
@@ -1296,6 +1322,11 @@ func TestWorkflowResource_deactivateBeforeUpdate(t *testing.T) {
 			var calls []string
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls = append(calls, r.Method+" "+r.URL.Path)
+				// The read reports the status n8n kept.
+				if r.Method == http.MethodGet {
+					helperWorkflowResponse(w, tt.getCode, tt.getActive, 0)
+					return
+				}
 				helperWorkflowResponse(w, tt.status, false, 0)
 			})
 			n8nClient, server := setupTestClientForHelpers(t, handler)
@@ -1316,8 +1347,9 @@ func TestWorkflowResource_deactivateBeforeUpdate(t *testing.T) {
 }
 
 // TestWorkflowResource_activateAfterUpdate tests that only a requested
-// activation calls the API after the content update, and that the workflow
-// read after activation is returned.
+// activation calls the API after the content update, that the workflow read
+// after activation is returned, and that a failed call leaves plan.Active at
+// the status read from n8n.
 func TestWorkflowResource_activateAfterUpdate(t *testing.T) {
 	t.Parallel()
 
@@ -1327,6 +1359,7 @@ func TestWorkflowResource_activateAfterUpdate(t *testing.T) {
 		stateActive   types.Bool
 		activateCode  int
 		getCode       int
+		getActive     bool
 		expectCalls   []string
 		expectResult  string
 		expectTrigger float32
@@ -1340,6 +1373,7 @@ func TestWorkflowResource_activateAfterUpdate(t *testing.T) {
 			stateActive:   types.BoolValue(false),
 			activateCode:  http.StatusOK,
 			getCode:       http.StatusOK,
+			getActive:     true,
 			expectCalls:   []string{"POST /workflows/wf-123/activate", "GET /workflows/wf-123"},
 			expectResult:  "refetched",
 			expectTrigger: 1,
@@ -1373,11 +1407,36 @@ func TestWorkflowResource_activateAfterUpdate(t *testing.T) {
 			expectWarning: true,
 		},
 		{
-			name:         "error case - failed activation keeps the workflow inactive in the plan",
+			name:         "error case - failed activation reads the workflow still inactive",
 			planActive:   types.BoolValue(true),
 			stateActive:  types.BoolValue(false),
 			activateCode: http.StatusBadRequest,
-			expectCalls:  []string{"POST /workflows/wf-123/activate"},
+			getCode:      http.StatusOK,
+			getActive:    false,
+			expectCalls:  []string{"POST /workflows/wf-123/activate", "GET /workflows/wf-123"},
+			expectResult: "nil",
+			expectActive: types.BoolValue(false),
+			expectError:  true,
+		},
+		{
+			name:         "error case - activation applied despite the error reads the workflow active",
+			planActive:   types.BoolValue(true),
+			stateActive:  types.BoolValue(false),
+			activateCode: http.StatusInternalServerError,
+			getCode:      http.StatusOK,
+			getActive:    true,
+			expectCalls:  []string{"POST /workflows/wf-123/activate", "GET /workflows/wf-123"},
+			expectResult: "nil",
+			expectActive: types.BoolValue(true),
+			expectError:  true,
+		},
+		{
+			name:         "error case - failed read after a failed activation keeps the previous status",
+			planActive:   types.BoolValue(true),
+			stateActive:  types.BoolValue(false),
+			activateCode: http.StatusInternalServerError,
+			getCode:      http.StatusInternalServerError,
+			expectCalls:  []string{"POST /workflows/wf-123/activate", "GET /workflows/wf-123"},
 			expectResult: "nil",
 			expectActive: types.BoolValue(false),
 			expectError:  true,
@@ -1391,9 +1450,9 @@ func TestWorkflowResource_activateAfterUpdate(t *testing.T) {
 			var calls []string
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls = append(calls, r.Method+" "+r.URL.Path)
-				// The read after activation returns the recomputed trigger count.
+				// The read returns the status and the trigger count n8n kept.
 				if r.Method == http.MethodGet {
-					helperWorkflowResponse(w, tt.getCode, true, 1)
+					helperWorkflowResponse(w, tt.getCode, tt.getActive, 1)
 					return
 				}
 				helperWorkflowResponse(w, tt.activateCode, true, 0)

@@ -388,9 +388,9 @@ func (r *WorkflowResource) deactivateBeforeUpdate(ctx context.Context, plan, sta
 	}
 
 	r.handleWorkflowActivation(ctx, plan, state, diags)
-	// The workflow is still active on the server when deactivation fails.
+	// Read the status n8n kept, since the request may have been applied.
 	if diags.HasError() {
-		plan.Active = state.Active
+		r.syncActiveAfterFailure(ctx, plan, state)
 	}
 }
 
@@ -416,9 +416,9 @@ func (r *WorkflowResource) activateAfterUpdate(ctx context.Context, plan, state 
 	}
 
 	r.handleWorkflowActivation(ctx, plan, state, diags)
-	// The workflow stays inactive on the server when activation fails.
+	// Read the status n8n kept, since the request may have been applied.
 	if diags.HasError() {
-		resetPendingActivation(plan, state)
+		r.syncActiveAfterFailure(ctx, plan, state)
 		// Return with error.
 		return nil
 	}
@@ -428,9 +428,9 @@ func (r *WorkflowResource) activateAfterUpdate(ctx context.Context, plan, state 
 }
 
 // resetPendingActivation resets a requested activation to the current status.
-// It is used when the activation did not run or failed, so the workflow is
-// still inactive on the server. Other transitions are left unchanged: a
-// completed deactivation already matches the planned status.
+// It is used when the activation did not run, so the workflow is still
+// inactive on the server. Other transitions are left unchanged: a completed
+// deactivation already matches the planned status.
 //
 // Params:
 //   - plan: The desired workflow state, updated in place
@@ -455,12 +455,7 @@ func resetPendingActivation(plan, state *models.Resource) {
 // Returns:
 //   - *n8nsdk.Workflow: The workflow read after activation, or the marked update response
 func (r *WorkflowResource) refetchAfterActivation(ctx context.Context, workflowID string, workflow *n8nsdk.Workflow, diags *diag.Diagnostics) *n8nsdk.Workflow {
-	activated, httpResp, err := r.client.APIClient.WorkflowAPI.WorkflowsIdGet(ctx, workflowID).Execute()
-	// Check for non-nil value.
-	if httpResp != nil && httpResp.Body != nil {
-		defer httpResp.Body.Close()
-	}
-
+	activated, err := r.fetchWorkflow(ctx, workflowID)
 	// Activation already succeeded, so a failed read only leaves metadata stale.
 	if err != nil {
 		diags.AddWarning(
@@ -474,6 +469,48 @@ func (r *WorkflowResource) refetchAfterActivation(ctx context.Context, workflowI
 
 	// Return the workflow read after activation.
 	return activated
+}
+
+// syncActiveAfterFailure sets plan.Active from n8n after a failed activate or
+// deactivate call. The request may have been applied before the error, e.g.
+// when the connection drops after it was sent or the response cannot be read.
+// If the read fails too, the workflow is assumed to keep its previous status.
+//
+// Params:
+//   - ctx: Context for the API call
+//   - plan: The desired workflow state, updated in place
+//   - state: The current workflow state
+func (r *WorkflowResource) syncActiveAfterFailure(ctx context.Context, plan, state *models.Resource) {
+	plan.Active = state.Active
+
+	workflow, err := r.fetchWorkflow(ctx, plan.ID.ValueString())
+	// Keep the previous status when n8n cannot be read.
+	if err != nil || workflow.Active == nil {
+		// Return with the previous status.
+		return
+	}
+
+	plan.Active = types.BoolValue(*workflow.Active)
+}
+
+// fetchWorkflow reads a workflow from n8n.
+//
+// Params:
+//   - ctx: Context for the API call
+//   - workflowID: The workflow identifier
+//
+// Returns:
+//   - *n8nsdk.Workflow: The workflow read from n8n
+//   - error: The read error, if any
+func (r *WorkflowResource) fetchWorkflow(ctx context.Context, workflowID string) (workflow *n8nsdk.Workflow, err error) {
+	workflow, httpResp, err := r.client.APIClient.WorkflowAPI.WorkflowsIdGet(ctx, workflowID).Execute()
+	// Check for non-nil value.
+	if httpResp != nil && httpResp.Body != nil {
+		defer httpResp.Body.Close()
+	}
+
+	// Return the workflow and the read error.
+	return workflow, err
 }
 
 // isActivationChanged checks if the workflow activation status has changed.
