@@ -19,6 +19,10 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// helperEmptyResponse is a pseudo status asking helperWorkflowResponse for an
+// HTTP 200 response without a body.
+const helperEmptyResponse int = -1
+
 // setupTestClientForHelpers creates a test N8nClient with httptest server.
 func setupTestClientForHelpers(t *testing.T, handler http.HandlerFunc) (*client.N8nClient, *httptest.Server) {
 	t.Helper()
@@ -1188,6 +1192,388 @@ func TestWorkflowResource_handleWorkflowActivation(t *testing.T) {
 
 				// No change detected because state.Active is unknown, returns early
 				assert.False(t, diags.HasError())
+			}
+		})
+	}
+}
+
+// Test_resetPendingActivation tests that only a requested activation is reset
+// to the current status.
+func Test_resetPendingActivation(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		planActive  types.Bool
+		stateActive types.Bool
+		expect      types.Bool
+	}{
+		{name: "requested activation is reset", planActive: types.BoolValue(true), stateActive: types.BoolValue(false), expect: types.BoolValue(false)},
+		{name: "requested deactivation is kept", planActive: types.BoolValue(false), stateActive: types.BoolValue(true), expect: types.BoolValue(false)},
+		{name: "unchanged status is kept", planActive: types.BoolValue(true), stateActive: types.BoolValue(true), expect: types.BoolValue(true)},
+		{name: "unknown state is not copied", planActive: types.BoolValue(true), stateActive: types.BoolUnknown(), expect: types.BoolValue(true)},
+		{name: "null state is not copied", planActive: types.BoolValue(true), stateActive: types.BoolNull(), expect: types.BoolValue(true)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := &models.Resource{Active: tt.planActive}
+			state := &models.Resource{Active: tt.stateActive}
+
+			resetPendingActivation(plan, state)
+
+			assert.Equal(t, tt.expect, plan.Active)
+		})
+	}
+}
+
+// TestWorkflowResource_fetchWorkflow tests that a read never returns a nil
+// workflow without an error.
+func TestWorkflowResource_fetchWorkflow(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		status      int
+		expectError bool
+	}{
+		{name: "populated response returns the workflow", status: http.StatusOK},
+		{name: "error case - empty response returns an error", status: helperEmptyResponse, expectError: true},
+		{name: "error case - API error returns an error", status: http.StatusNotFound, expectError: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				helperWorkflowResponse(w, tt.status, true, 1)
+			})
+			n8nClient, server := setupTestClientForHelpers(t, handler)
+			defer server.Close()
+
+			r := &WorkflowResource{client: n8nClient}
+			workflow, err := r.fetchWorkflow(context.Background(), "wf-123")
+
+			if tt.expectError {
+				assert.Error(t, err)
+				// An empty response is reported with the sentinel error.
+				if tt.status == helperEmptyResponse {
+					assert.ErrorIs(t, err, errEmptyWorkflowResponse)
+				}
+				return
+			}
+			assert.NoError(t, err)
+			if assert.NotNil(t, workflow) {
+				assert.True(t, workflow.GetActive())
+			}
+		})
+	}
+}
+
+// helperWorkflowResponse writes a workflow body accepted by the SDK decoder.
+func helperWorkflowResponse(w http.ResponseWriter, status int, active bool, triggerCount int) {
+	w.Header().Set("Content-Type", "application/json")
+	// An empty body decodes into a nil workflow without an error.
+	if status == helperEmptyResponse {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(map[string]any{
+		"id":           "wf-123",
+		"name":         "Test Workflow",
+		"active":       active,
+		"triggerCount": triggerCount,
+		"nodes":        []any{},
+		"connections":  map[string]any{},
+		"settings":     map[string]any{},
+	})
+}
+
+// TestWorkflowResource_deactivateBeforeUpdate tests that only a requested
+// deactivation calls the API before the content update, and that a failed
+// call leaves plan.Active at the status read from n8n.
+func TestWorkflowResource_deactivateBeforeUpdate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		planActive   types.Bool
+		stateActive  types.Bool
+		status       int
+		getCode      int
+		getActive    bool
+		expectCalls  []string
+		expectActive types.Bool
+		expectError  bool
+	}{
+		{
+			name:         "deactivation requested calls the deactivate endpoint",
+			planActive:   types.BoolValue(false),
+			stateActive:  types.BoolValue(true),
+			status:       http.StatusOK,
+			expectCalls:  []string{"POST /workflows/wf-123/deactivate"},
+			expectActive: types.BoolValue(false),
+		},
+		{
+			name:         "activation requested is left for after the update",
+			planActive:   types.BoolValue(true),
+			stateActive:  types.BoolValue(false),
+			status:       http.StatusOK,
+			expectCalls:  nil,
+			expectActive: types.BoolValue(true),
+		},
+		{
+			name:         "no activation change does not call the API",
+			planActive:   types.BoolValue(false),
+			stateActive:  types.BoolValue(false),
+			status:       http.StatusOK,
+			expectCalls:  nil,
+			expectActive: types.BoolValue(false),
+		},
+		{
+			name:         "error case - failed deactivation reads the workflow still active",
+			planActive:   types.BoolValue(false),
+			stateActive:  types.BoolValue(true),
+			status:       http.StatusInternalServerError,
+			getCode:      http.StatusOK,
+			getActive:    true,
+			expectCalls:  []string{"POST /workflows/wf-123/deactivate", "GET /workflows/wf-123"},
+			expectActive: types.BoolValue(true),
+			expectError:  true,
+		},
+		{
+			name:         "error case - deactivation applied despite the error reads the workflow inactive",
+			planActive:   types.BoolValue(false),
+			stateActive:  types.BoolValue(true),
+			status:       http.StatusInternalServerError,
+			getCode:      http.StatusOK,
+			getActive:    false,
+			expectCalls:  []string{"POST /workflows/wf-123/deactivate", "GET /workflows/wf-123"},
+			expectActive: types.BoolValue(false),
+			expectError:  true,
+		},
+		{
+			name:         "error case - empty read after a failed deactivation keeps the previous status",
+			planActive:   types.BoolValue(false),
+			stateActive:  types.BoolValue(true),
+			status:       http.StatusInternalServerError,
+			getCode:      helperEmptyResponse,
+			expectCalls:  []string{"POST /workflows/wf-123/deactivate", "GET /workflows/wf-123"},
+			expectActive: types.BoolValue(true),
+			expectError:  true,
+		},
+		{
+			name:         "error case - failed read after a failed deactivation keeps the previous status",
+			planActive:   types.BoolValue(false),
+			stateActive:  types.BoolValue(true),
+			status:       http.StatusInternalServerError,
+			getCode:      http.StatusInternalServerError,
+			expectCalls:  []string{"POST /workflows/wf-123/deactivate", "GET /workflows/wf-123"},
+			expectActive: types.BoolValue(true),
+			expectError:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var calls []string
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls = append(calls, r.Method+" "+r.URL.Path)
+				// The read reports the status n8n kept.
+				if r.Method == http.MethodGet {
+					helperWorkflowResponse(w, tt.getCode, tt.getActive, 0)
+					return
+				}
+				helperWorkflowResponse(w, tt.status, false, 0)
+			})
+			n8nClient, server := setupTestClientForHelpers(t, handler)
+			defer server.Close()
+
+			r := &WorkflowResource{client: n8nClient}
+			plan := &models.Resource{ID: types.StringValue("wf-123"), Active: tt.planActive}
+			state := &models.Resource{ID: types.StringValue("wf-123"), Active: tt.stateActive}
+			diags := &diag.Diagnostics{}
+
+			r.deactivateBeforeUpdate(context.Background(), plan, state, diags)
+
+			assert.Equal(t, tt.expectCalls, calls)
+			assert.Equal(t, tt.expectError, diags.HasError())
+			assert.Equal(t, tt.expectActive, plan.Active, "plan.Active should match the status on the server")
+		})
+	}
+}
+
+// TestWorkflowResource_activateAfterUpdate tests that only a requested
+// activation calls the API after the content update, that the workflow read
+// after activation is returned, and that a failed call leaves plan.Active at
+// the status read from n8n.
+func TestWorkflowResource_activateAfterUpdate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		planActive    types.Bool
+		stateActive   types.Bool
+		activateCode  int
+		getCode       int
+		getActive     bool
+		expectCalls   []string
+		expectResult  string
+		expectTrigger float32
+		expectActive  types.Bool
+		expectError   bool
+		expectWarning bool
+	}{
+		{
+			name:          "activation requested activates, then returns the workflow read afterwards",
+			planActive:    types.BoolValue(true),
+			stateActive:   types.BoolValue(false),
+			activateCode:  http.StatusOK,
+			getCode:       http.StatusOK,
+			getActive:     true,
+			expectCalls:   []string{"POST /workflows/wf-123/activate", "GET /workflows/wf-123"},
+			expectResult:  "refetched",
+			expectTrigger: 1,
+			expectActive:  types.BoolValue(true),
+		},
+		{
+			name:         "deactivation requested returns the update response unchanged",
+			planActive:   types.BoolValue(false),
+			stateActive:  types.BoolValue(true),
+			expectCalls:  nil,
+			expectResult: "input",
+			expectActive: types.BoolValue(false),
+		},
+		{
+			name:         "no activation change returns the update response unchanged",
+			planActive:   types.BoolValue(true),
+			stateActive:  types.BoolValue(true),
+			expectCalls:  nil,
+			expectResult: "input",
+			expectActive: types.BoolValue(true),
+		},
+		{
+			name:          "failed read after activation warns and returns the update response marked active",
+			planActive:    types.BoolValue(true),
+			stateActive:   types.BoolValue(false),
+			activateCode:  http.StatusOK,
+			getCode:       http.StatusInternalServerError,
+			expectCalls:   []string{"POST /workflows/wf-123/activate", "GET /workflows/wf-123"},
+			expectResult:  "input",
+			expectActive:  types.BoolValue(true),
+			expectWarning: true,
+		},
+		{
+			name:          "empty read after activation warns and returns the update response marked active",
+			planActive:    types.BoolValue(true),
+			stateActive:   types.BoolValue(false),
+			activateCode:  http.StatusOK,
+			getCode:       helperEmptyResponse,
+			expectCalls:   []string{"POST /workflows/wf-123/activate", "GET /workflows/wf-123"},
+			expectResult:  "input",
+			expectActive:  types.BoolValue(true),
+			expectWarning: true,
+		},
+		{
+			name:         "error case - empty read after a failed activation keeps the previous status",
+			planActive:   types.BoolValue(true),
+			stateActive:  types.BoolValue(false),
+			activateCode: http.StatusInternalServerError,
+			getCode:      helperEmptyResponse,
+			expectCalls:  []string{"POST /workflows/wf-123/activate", "GET /workflows/wf-123"},
+			expectResult: "nil",
+			expectActive: types.BoolValue(false),
+			expectError:  true,
+		},
+		{
+			name:         "error case - failed activation reads the workflow still inactive",
+			planActive:   types.BoolValue(true),
+			stateActive:  types.BoolValue(false),
+			activateCode: http.StatusBadRequest,
+			getCode:      http.StatusOK,
+			getActive:    false,
+			expectCalls:  []string{"POST /workflows/wf-123/activate", "GET /workflows/wf-123"},
+			expectResult: "nil",
+			expectActive: types.BoolValue(false),
+			expectError:  true,
+		},
+		{
+			name:         "error case - activation applied despite the error reads the workflow active",
+			planActive:   types.BoolValue(true),
+			stateActive:  types.BoolValue(false),
+			activateCode: http.StatusInternalServerError,
+			getCode:      http.StatusOK,
+			getActive:    true,
+			expectCalls:  []string{"POST /workflows/wf-123/activate", "GET /workflows/wf-123"},
+			expectResult: "nil",
+			expectActive: types.BoolValue(true),
+			expectError:  true,
+		},
+		{
+			name:         "error case - failed read after a failed activation keeps the previous status",
+			planActive:   types.BoolValue(true),
+			stateActive:  types.BoolValue(false),
+			activateCode: http.StatusInternalServerError,
+			getCode:      http.StatusInternalServerError,
+			expectCalls:  []string{"POST /workflows/wf-123/activate", "GET /workflows/wf-123"},
+			expectResult: "nil",
+			expectActive: types.BoolValue(false),
+			expectError:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var calls []string
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls = append(calls, r.Method+" "+r.URL.Path)
+				// The read returns the status and the trigger count n8n kept.
+				if r.Method == http.MethodGet {
+					helperWorkflowResponse(w, tt.getCode, tt.getActive, 1)
+					return
+				}
+				helperWorkflowResponse(w, tt.activateCode, true, 0)
+			})
+			n8nClient, server := setupTestClientForHelpers(t, handler)
+			defer server.Close()
+
+			r := &WorkflowResource{client: n8nClient}
+			plan := &models.Resource{ID: types.StringValue("wf-123"), Active: tt.planActive}
+			state := &models.Resource{ID: types.StringValue("wf-123"), Active: tt.stateActive}
+			input := &n8nsdk.Workflow{}
+			input.SetActive(false)
+			diags := &diag.Diagnostics{}
+
+			result := r.activateAfterUpdate(context.Background(), plan, state, input, diags)
+
+			assert.Equal(t, tt.expectCalls, calls)
+			assert.Equal(t, tt.expectError, diags.HasError())
+			assert.Equal(t, tt.expectWarning, diags.WarningsCount() > 0)
+			assert.Equal(t, tt.expectActive, plan.Active, "plan.Active should match the status on the server")
+
+			switch tt.expectResult {
+			case "nil":
+				assert.Nil(t, result)
+			case "input":
+				assert.Same(t, input, result)
+				// Only the fallback after a failed read marks the update response active.
+				assert.Equal(t, tt.expectWarning, result.GetActive())
+			default:
+				if assert.NotNil(t, result) {
+					assert.NotSame(t, input, result)
+					assert.True(t, result.GetActive())
+					if assert.NotNil(t, result.TriggerCount) {
+						assert.InDelta(t, tt.expectTrigger, *result.TriggerCount, 0)
+					}
+				}
 			}
 		})
 	}

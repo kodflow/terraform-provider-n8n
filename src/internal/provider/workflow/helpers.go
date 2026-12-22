@@ -8,6 +8,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -20,6 +21,9 @@ import (
 // CALLER_POLICY_DEFAULT is the default value for the CallerPolicy workflow setting.
 // The n8n API returns this value even when not explicitly set by the user.
 const CALLER_POLICY_DEFAULT string = "workflowsFromSameOwner"
+
+// errEmptyWorkflowResponse reports a read that returned no workflow and no error.
+var errEmptyWorkflowResponse error = errors.New("empty workflow response")
 
 // parseWorkflowJSON parses the JSON fields from a workflow model.
 //
@@ -367,6 +371,155 @@ func (r *WorkflowResource) handleWorkflowActivation(ctx context.Context, plan, s
 			fmt.Sprintf("Could not %s workflow ID %s: %s\nHTTP Response: %v", action, plan.ID.ValueString(), err.Error(), httpResp),
 		)
 	}
+}
+
+// deactivateBeforeUpdate deactivates the workflow before its content is updated.
+// The previous version stops running before the new one is stored.
+//
+// Params:
+//   - ctx: Context for the API call
+//   - plan: The desired workflow state
+//   - state: The current workflow state
+//   - diags: Diagnostics for error reporting
+//
+// Returns:
+//   - None: Deactivates the workflow via API when requested
+func (r *WorkflowResource) deactivateBeforeUpdate(ctx context.Context, plan, state *models.Resource, diags *diag.Diagnostics) {
+	// Only a requested deactivation runs before the update.
+	if !isActivationChanged(plan, state) || plan.Active.ValueBool() {
+		// Return without calling the API.
+		return
+	}
+
+	r.handleWorkflowActivation(ctx, plan, state, diags)
+	// Read the status n8n kept, since the request may have been applied.
+	if diags.HasError() {
+		r.syncActiveAfterFailure(ctx, plan, state)
+	}
+}
+
+// activateAfterUpdate activates the workflow once its new content is stored.
+// n8n validates the trigger nodes of the stored version, so activating before
+// the update checks the previous nodes and fails when only the new version
+// has a trigger node.
+//
+// Params:
+//   - ctx: Context for the API call
+//   - plan: The desired workflow state, reset to the current status on failure
+//   - state: The current workflow state
+//   - workflow: The workflow returned by the update
+//   - diags: Diagnostics for error reporting
+//
+// Returns:
+//   - *n8nsdk.Workflow: The workflow to map into state, or nil on error
+func (r *WorkflowResource) activateAfterUpdate(ctx context.Context, plan, state *models.Resource, workflow *n8nsdk.Workflow, diags *diag.Diagnostics) *n8nsdk.Workflow {
+	// Only a requested activation runs after the update.
+	if !isActivationChanged(plan, state) || !plan.Active.ValueBool() {
+		// Return the update response unchanged.
+		return workflow
+	}
+
+	r.handleWorkflowActivation(ctx, plan, state, diags)
+	// Read the status n8n kept, since the request may have been applied.
+	if diags.HasError() {
+		r.syncActiveAfterFailure(ctx, plan, state)
+		// Return with error.
+		return nil
+	}
+
+	// Return the workflow as stored after activation.
+	return r.refetchAfterActivation(ctx, plan.ID.ValueString(), workflow, diags)
+}
+
+// resetPendingActivation resets a requested activation to the current status.
+// It is used when the activation did not run, so the workflow is still
+// inactive on the server. Other transitions are left unchanged: a completed
+// deactivation already matches the planned status.
+//
+// Params:
+//   - plan: The desired workflow state, updated in place
+//   - state: The current workflow state
+func resetPendingActivation(plan, state *models.Resource) {
+	// Only a requested activation can be pending.
+	if isActivationChanged(plan, state) && plan.Active.ValueBool() {
+		plan.Active = state.Active
+	}
+}
+
+// refetchAfterActivation reads the workflow again after activation.
+// The update response predates activation, which also changes server fields
+// such as the trigger count and the update timestamp.
+//
+// Params:
+//   - ctx: Context for the API call
+//   - workflowID: The workflow identifier
+//   - workflow: The workflow returned by the update, used if the read fails
+//   - diags: Diagnostics for error reporting
+//
+// Returns:
+//   - *n8nsdk.Workflow: The workflow read after activation, or the marked update response
+func (r *WorkflowResource) refetchAfterActivation(ctx context.Context, workflowID string, workflow *n8nsdk.Workflow, diags *diag.Diagnostics) *n8nsdk.Workflow {
+	activated, err := r.fetchWorkflow(ctx, workflowID)
+	// Activation already succeeded, so a failed read only leaves metadata stale.
+	if err != nil {
+		diags.AddWarning(
+			"Could not re-fetch workflow after activation",
+			fmt.Sprintf("Workflow ID %s was activated, but re-fetching it failed: %s\nComputed fields such as trigger_count and updated_at keep the values from the update until the next refresh.", workflowID, err.Error()),
+		)
+		workflow.SetActive(true)
+		// Return the update response marked active.
+		return workflow
+	}
+
+	// Return the workflow read after activation.
+	return activated
+}
+
+// syncActiveAfterFailure sets plan.Active from n8n after a failed activate or
+// deactivate call. The request may have been applied before the error, e.g.
+// when the connection drops after it was sent or the response cannot be read.
+// If the read fails too, the workflow is assumed to keep its previous status.
+//
+// Params:
+//   - ctx: Context for the API call
+//   - plan: The desired workflow state, updated in place
+//   - state: The current workflow state
+func (r *WorkflowResource) syncActiveAfterFailure(ctx context.Context, plan, state *models.Resource) {
+	plan.Active = state.Active
+
+	workflow, err := r.fetchWorkflow(ctx, plan.ID.ValueString())
+	// Keep the previous status when n8n cannot be read.
+	if err != nil || workflow.Active == nil {
+		// Return with the previous status.
+		return
+	}
+
+	plan.Active = types.BoolValue(*workflow.Active)
+}
+
+// fetchWorkflow reads a workflow from n8n.
+//
+// Params:
+//   - ctx: Context for the API call
+//   - workflowID: The workflow identifier
+//
+// Returns:
+//   - *n8nsdk.Workflow: The workflow read from n8n, never nil without an error
+//   - error: The read error, if any
+func (r *WorkflowResource) fetchWorkflow(ctx context.Context, workflowID string) (workflow *n8nsdk.Workflow, err error) {
+	workflow, httpResp, err := r.client.APIClient.WorkflowAPI.WorkflowsIdGet(ctx, workflowID).Execute()
+	// Check for non-nil value.
+	if httpResp != nil && httpResp.Body != nil {
+		defer httpResp.Body.Close()
+	}
+
+	// The SDK decodes an empty body into a nil workflow without an error.
+	if err == nil && workflow == nil {
+		err = fmt.Errorf("reading workflow %s: %w", workflowID, errEmptyWorkflowResponse)
+	}
+
+	// Return the workflow and the read error.
+	return workflow, err
 }
 
 // isActivationChanged checks if the workflow activation status has changed.

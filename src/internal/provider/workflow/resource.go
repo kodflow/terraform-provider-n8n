@@ -458,6 +458,8 @@ func (r *WorkflowResource) Update(ctx context.Context, req resource.UpdateReques
 
 	// Execute update logic
 	if !r.executeUpdateLogic(ctx, plan, state, resp) {
+		// Keep the activation status n8n still has when an activation change failed.
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root(attrActive), plan.Active)...)
 		// Return with error.
 		return
 	}
@@ -510,25 +512,9 @@ func (r *WorkflowResource) executeUpdateLogic(ctx context.Context, plan, state *
 // Returns:
 //   - *n8nsdk.Workflow: The updated workflow or nil on error
 func (r *WorkflowResource) performUpdateOperations(ctx context.Context, workflowID string, plan, state *models.Resource, diags *diag.Diagnostics) *n8nsdk.Workflow {
-	// Parse JSON fields.
-	nodes, connections, settings := parseWorkflowJSON(plan, diags)
-	// Check for JSON parsing errors.
-	if diags.HasError() {
-		return nil
-	}
-
-	// Handle activation change.
-	r.handleWorkflowActivation(ctx, plan, state, diags)
-	// Check for activation errors.
-	if diags.HasError() {
-		return nil
-	}
-
-	// Update workflow content via API.
-	workflow := r.updateWorkflowViaAPI(ctx, workflowID, n8nsdk.Workflow{
-		Name: plan.Name.ValueString(), Nodes: nodes, Connections: connections, Settings: settings,
-	}, diags)
-	// Check for API error.
+	// Update workflow content and activation status.
+	workflow := r.updateWorkflowContent(ctx, workflowID, plan, state, diags)
+	// Check for content or activation errors.
 	if diags.HasError() {
 		return nil
 	}
@@ -554,6 +540,65 @@ func (r *WorkflowResource) performUpdateOperations(ctx context.Context, workflow
 
 	// Return current workflow.
 	return workflow
+}
+
+// updateWorkflowContent updates the workflow content and changes its activation
+// status around the update: deactivation runs before it and activation after it,
+// because n8n validates the trigger nodes of the stored version on activation.
+//
+// Params:
+//   - ctx: Context for the request
+//   - workflowID: The workflow identifier
+//   - plan: The planned resource data, reset to the current status if a requested activation never ran
+//   - state: The current resource state
+//   - diags: Diagnostics for error reporting
+//
+// Returns:
+//   - *n8nsdk.Workflow: The updated workflow or nil on error
+func (r *WorkflowResource) updateWorkflowContent(ctx context.Context, workflowID string, plan, state *models.Resource, diags *diag.Diagnostics) *n8nsdk.Workflow {
+	workflow := r.saveWorkflowContent(ctx, workflowID, plan, state, diags)
+	// A requested activation never ran, so the server keeps the current status.
+	if diags.HasError() {
+		resetPendingActivation(plan, state)
+		// Return with error.
+		return nil
+	}
+
+	// Activate once the new content is stored.
+	return r.activateAfterUpdate(ctx, plan, state, workflow, diags)
+}
+
+// saveWorkflowContent parses the planned content, deactivates the workflow when
+// requested and stores the new content.
+//
+// Params:
+//   - ctx: Context for the request
+//   - workflowID: The workflow identifier
+//   - plan: The planned resource data
+//   - state: The current resource state
+//   - diags: Diagnostics for error reporting
+//
+// Returns:
+//   - *n8nsdk.Workflow: The update response or nil on error
+func (r *WorkflowResource) saveWorkflowContent(ctx context.Context, workflowID string, plan, state *models.Resource, diags *diag.Diagnostics) *n8nsdk.Workflow {
+	// Parse JSON fields.
+	nodes, connections, settings := parseWorkflowJSON(plan, diags)
+	// Check for JSON parsing errors.
+	if diags.HasError() {
+		return nil
+	}
+
+	// Deactivate before the content update so the previous version stops first.
+	r.deactivateBeforeUpdate(ctx, plan, state, diags)
+	// Check for deactivation errors.
+	if diags.HasError() {
+		return nil
+	}
+
+	// Update workflow content via API.
+	return r.updateWorkflowViaAPI(ctx, workflowID, n8nsdk.Workflow{
+		Name: plan.Name.ValueString(), Nodes: nodes, Connections: connections, Settings: settings,
+	}, diags)
 }
 
 // applyTimestampFallbacks applies state fallback values for timestamps.
