@@ -1193,6 +1193,38 @@ func TestWorkflowResource_handleWorkflowActivation(t *testing.T) {
 	}
 }
 
+// Test_resetPendingActivation tests that only a requested activation is reset
+// to the current status.
+func Test_resetPendingActivation(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		planActive  types.Bool
+		stateActive types.Bool
+		expect      types.Bool
+	}{
+		{name: "requested activation is reset", planActive: types.BoolValue(true), stateActive: types.BoolValue(false), expect: types.BoolValue(false)},
+		{name: "requested deactivation is kept", planActive: types.BoolValue(false), stateActive: types.BoolValue(true), expect: types.BoolValue(false)},
+		{name: "unchanged status is kept", planActive: types.BoolValue(true), stateActive: types.BoolValue(true), expect: types.BoolValue(true)},
+		{name: "unknown state is not copied", planActive: types.BoolValue(true), stateActive: types.BoolUnknown(), expect: types.BoolValue(true)},
+		{name: "null state is not copied", planActive: types.BoolValue(true), stateActive: types.BoolNull(), expect: types.BoolValue(true)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := &models.Resource{Active: tt.planActive}
+			state := &models.Resource{Active: tt.stateActive}
+
+			resetPendingActivation(plan, state)
+
+			assert.Equal(t, tt.expect, plan.Active)
+		})
+	}
+}
+
 // helperWorkflowResponse writes a workflow body accepted by the SDK decoder.
 func helperWorkflowResponse(w http.ResponseWriter, status int, active bool, triggerCount int) {
 	w.Header().Set("Content-Type", "application/json")

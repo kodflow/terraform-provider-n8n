@@ -549,13 +549,38 @@ func (r *WorkflowResource) performUpdateOperations(ctx context.Context, workflow
 // Params:
 //   - ctx: Context for the request
 //   - workflowID: The workflow identifier
-//   - plan: The planned resource data
+//   - plan: The planned resource data, reset to the current status if a requested activation never ran
 //   - state: The current resource state
 //   - diags: Diagnostics for error reporting
 //
 // Returns:
 //   - *n8nsdk.Workflow: The updated workflow or nil on error
 func (r *WorkflowResource) updateWorkflowContent(ctx context.Context, workflowID string, plan, state *models.Resource, diags *diag.Diagnostics) *n8nsdk.Workflow {
+	workflow := r.saveWorkflowContent(ctx, workflowID, plan, state, diags)
+	// A requested activation never ran, so the server keeps the current status.
+	if diags.HasError() {
+		resetPendingActivation(plan, state)
+		// Return with error.
+		return nil
+	}
+
+	// Activate once the new content is stored.
+	return r.activateAfterUpdate(ctx, plan, state, workflow, diags)
+}
+
+// saveWorkflowContent parses the planned content, deactivates the workflow when
+// requested and stores the new content.
+//
+// Params:
+//   - ctx: Context for the request
+//   - workflowID: The workflow identifier
+//   - plan: The planned resource data
+//   - state: The current resource state
+//   - diags: Diagnostics for error reporting
+//
+// Returns:
+//   - *n8nsdk.Workflow: The update response or nil on error
+func (r *WorkflowResource) saveWorkflowContent(ctx context.Context, workflowID string, plan, state *models.Resource, diags *diag.Diagnostics) *n8nsdk.Workflow {
 	// Parse JSON fields.
 	nodes, connections, settings := parseWorkflowJSON(plan, diags)
 	// Check for JSON parsing errors.
@@ -571,23 +596,9 @@ func (r *WorkflowResource) updateWorkflowContent(ctx context.Context, workflowID
 	}
 
 	// Update workflow content via API.
-	workflow := r.updateWorkflowViaAPI(ctx, workflowID, n8nsdk.Workflow{
+	return r.updateWorkflowViaAPI(ctx, workflowID, n8nsdk.Workflow{
 		Name: plan.Name.ValueString(), Nodes: nodes, Connections: connections, Settings: settings,
 	}, diags)
-	// Check for API error.
-	if diags.HasError() {
-		return nil
-	}
-
-	// Activate once the new content is stored.
-	workflow = r.activateAfterUpdate(ctx, plan, state, workflow, diags)
-	// Check for activation errors.
-	if diags.HasError() {
-		return nil
-	}
-
-	// Return updated workflow.
-	return workflow
 }
 
 // applyTimestampFallbacks applies state fallback values for timestamps.

@@ -418,13 +418,28 @@ func (r *WorkflowResource) activateAfterUpdate(ctx context.Context, plan, state 
 	r.handleWorkflowActivation(ctx, plan, state, diags)
 	// The workflow stays inactive on the server when activation fails.
 	if diags.HasError() {
-		plan.Active = state.Active
+		resetPendingActivation(plan, state)
 		// Return with error.
 		return nil
 	}
 
 	// Return the workflow as stored after activation.
 	return r.refetchAfterActivation(ctx, plan.ID.ValueString(), workflow, diags)
+}
+
+// resetPendingActivation resets a requested activation to the current status.
+// It is used when the activation did not run or failed, so the workflow is
+// still inactive on the server. Other transitions are left unchanged: a
+// completed deactivation already matches the planned status.
+//
+// Params:
+//   - plan: The desired workflow state, updated in place
+//   - state: The current workflow state
+func resetPendingActivation(plan, state *models.Resource) {
+	// Only a requested activation can be pending.
+	if isActivationChanged(plan, state) && plan.Active.ValueBool() {
+		plan.Active = state.Active
+	}
 }
 
 // refetchAfterActivation reads the workflow again after activation.

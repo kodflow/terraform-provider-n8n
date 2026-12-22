@@ -3526,6 +3526,8 @@ func TestWorkflowResource_Update_ActiveOnFailure(t *testing.T) {
 		planNodes    string
 		storedTrig   bool
 		tagIDs       []string
+		failMethod   string
+		failPath     string
 		expectActive bool
 	}{
 		{
@@ -3537,12 +3539,34 @@ func TestWorkflowResource_Update_ActiveOnFailure(t *testing.T) {
 			expectActive: false,
 		},
 		{
+			name:         "error case - failed update before the activation keeps active false",
+			planActive:   true,
+			stateActive:  false,
+			planNodes:    scheduleNodes,
+			storedTrig:   false,
+			failMethod:   http.MethodPut,
+			failPath:     "/workflows/wf-123",
+			expectActive: false,
+		},
+		{
 			name:         "error case - failed deactivation keeps active true",
 			planActive:   false,
 			stateActive:  true,
 			planNodes:    manualNodes,
 			storedTrig:   true,
+			failMethod:   http.MethodPost,
+			failPath:     "/workflows/wf-123/deactivate",
 			expectActive: true,
+		},
+		{
+			name:         "error case - failed update after the deactivation keeps active false",
+			planActive:   false,
+			stateActive:  true,
+			planNodes:    manualNodes,
+			storedTrig:   true,
+			failMethod:   http.MethodPut,
+			failPath:     "/workflows/wf-123",
+			expectActive: false,
 		},
 		{
 			name:         "error case - failed tag update after activation keeps the planned active true",
@@ -3561,8 +3585,8 @@ func TestWorkflowResource_Update_ActiveOnFailure(t *testing.T) {
 
 			fake := &activationOrderServer{active: tt.stateActive, hasTrigger: tt.storedTrig}
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// The deactivate endpoint fails in the deactivation case.
-				if r.URL.Path == "/workflows/wf-123/deactivate" {
+				// Fail the configured endpoint.
+				if r.Method == tt.failMethod && r.URL.Path == tt.failPath {
 					w.WriteHeader(http.StatusInternalServerError)
 					return
 				}
@@ -3602,6 +3626,7 @@ func TestWorkflowResource_updateWorkflowContent(t *testing.T) {
 		stateActive bool
 		failPath    string
 		expectCalls []string
+		expectPlan  bool
 		expectError bool
 	}{
 		{
@@ -3610,31 +3635,35 @@ func TestWorkflowResource_updateWorkflowContent(t *testing.T) {
 			planActive:  false,
 			stateActive: true,
 			expectCalls: []string{"POST /workflows/wf-123/deactivate", "PUT /workflows/wf-123"},
+			expectPlan:  false,
 		},
 		{
-			name:        "error case - invalid nodes JSON calls no endpoint",
+			name:        "error case - invalid nodes JSON calls no endpoint and keeps the current status",
 			planNodes:   `{invalid`,
 			planActive:  true,
 			stateActive: false,
 			expectCalls: nil,
+			expectPlan:  false,
 			expectError: true,
 		},
 		{
-			name:        "error case - failed deactivation skips the update",
+			name:        "error case - failed deactivation skips the update and keeps the workflow active",
 			planNodes:   `[]`,
 			planActive:  false,
 			stateActive: true,
 			failPath:    "/workflows/wf-123/deactivate",
 			expectCalls: []string{"POST /workflows/wf-123/deactivate"},
+			expectPlan:  true,
 			expectError: true,
 		},
 		{
-			name:        "error case - failed update skips the activation",
+			name:        "error case - failed update skips the activation and keeps the workflow inactive",
 			planNodes:   `[]`,
 			planActive:  true,
 			stateActive: false,
 			failPath:    "/workflows/wf-123",
 			expectCalls: []string{"PUT /workflows/wf-123"},
+			expectPlan:  false,
 			expectError: true,
 		},
 	}
@@ -3681,6 +3710,7 @@ func TestWorkflowResource_updateWorkflowContent(t *testing.T) {
 			assert.Equal(t, tt.expectCalls, calls, "API calls should stop at the first failure")
 			assert.Equal(t, tt.expectError, diags.HasError())
 			assert.Equal(t, tt.expectError, result == nil)
+			assert.Equal(t, types.BoolValue(tt.expectPlan), plan.Active, "plan.Active should match the status on the server")
 		})
 	}
 }
