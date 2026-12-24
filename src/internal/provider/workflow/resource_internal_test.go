@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -177,19 +178,20 @@ func TestWORKFLOW_ATTRIBUTES_SIZE(t *testing.T) {
 			name: "constant is defined",
 			testFunc: func(t *testing.T) {
 				t.Helper()
-				assert.Equal(t, 15, WORKFLOW_ATTRIBUTES_SIZE)
+				assert.Equal(t, 16, WORKFLOW_ATTRIBUTES_SIZE)
 			},
 		},
 		{
-			name: "actual schema has 15 attributes",
+			name: "actual schema has 16 attributes",
 			testFunc: func(t *testing.T) {
 				t.Helper()
 				r := &WorkflowResource{}
 				attrs := r.schemaAttributes()
-				// The actual schema has 15 attributes:
+				// The actual schema has 16 attributes:
 				// id, name, active, tags, project_id, nodes_json, connections_json, settings_json,
-				// created_at, updated_at, version_id, is_archived, trigger_count, meta, pin_data
-				assert.Equal(t, 15, len(attrs))
+				// created_at, updated_at, version_id, is_archived, trigger_count, meta, pin_data,
+				// allow_error_workflow_reset
+				assert.Equal(t, 16, len(attrs))
 			},
 		},
 		{
@@ -299,39 +301,41 @@ func TestWorkflowResource_Create_JSONParsing(t *testing.T) {
 				r := &WorkflowResource{client: n8nClient}
 
 				rawPlan := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, nil),
-					"name":             tftypes.NewValue(tftypes.String, "Test Workflow"),
-					"active":           tftypes.NewValue(tftypes.Bool, nil),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{tftypes.NewValue(tftypes.String, "tag1")}),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, nil),
-					"connections_json": tftypes.NewValue(tftypes.String, nil),
-					"settings_json":    tftypes.NewValue(tftypes.String, nil),
-					"created_at":       tftypes.NewValue(tftypes.String, nil),
-					"updated_at":       tftypes.NewValue(tftypes.String, nil),
-					"version_id":       tftypes.NewValue(tftypes.String, nil),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, nil),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, nil),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"id":                         tftypes.NewValue(tftypes.String, nil),
+					"name":                       tftypes.NewValue(tftypes.String, "Test Workflow"),
+					"active":                     tftypes.NewValue(tftypes.Bool, nil),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{tftypes.NewValue(tftypes.String, "tag1")}),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, nil),
+					"connections_json":           tftypes.NewValue(tftypes.String, nil),
+					"settings_json":              tftypes.NewValue(tftypes.String, nil),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, nil),
+					"updated_at":                 tftypes.NewValue(tftypes.String, nil),
+					"version_id":                 tftypes.NewValue(tftypes.String, nil),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, nil),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, nil),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 				}
 				objectType := tftypes.Object{
 					AttributeTypes: map[string]tftypes.Type{
-						"id":               tftypes.String,
-						"name":             tftypes.String,
-						"active":           tftypes.Bool,
-						"tags":             tftypes.Set{ElementType: tftypes.String},
-						"project_id":       tftypes.String,
-						"nodes_json":       tftypes.String,
-						"connections_json": tftypes.String,
-						"settings_json":    tftypes.String,
-						"created_at":       tftypes.String,
-						"updated_at":       tftypes.String,
-						"version_id":       tftypes.String,
-						"is_archived":      tftypes.Bool,
-						"trigger_count":    tftypes.Number,
-						"meta":             tftypes.Map{ElementType: tftypes.String},
-						"pin_data":         tftypes.Map{ElementType: tftypes.String},
+						"id":                         tftypes.String,
+						"name":                       tftypes.String,
+						"active":                     tftypes.Bool,
+						"tags":                       tftypes.Set{ElementType: tftypes.String},
+						"project_id":                 tftypes.String,
+						"nodes_json":                 tftypes.String,
+						"connections_json":           tftypes.String,
+						"settings_json":              tftypes.String,
+						"allow_error_workflow_reset": tftypes.Bool,
+						"created_at":                 tftypes.String,
+						"updated_at":                 tftypes.String,
+						"version_id":                 tftypes.String,
+						"is_archived":                tftypes.Bool,
+						"trigger_count":              tftypes.Number,
+						"meta":                       tftypes.Map{ElementType: tftypes.String},
+						"pin_data":                   tftypes.Map{ElementType: tftypes.String},
 					},
 				}
 
@@ -546,21 +550,22 @@ func TestWorkflowResource_Delete_Internal(t *testing.T) {
 
 				// Build state using tftypes with all required attributes
 				rawState := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, "test-workflow-id"),
-					"name":             tftypes.NewValue(tftypes.String, "test"),
-					"active":           tftypes.NewValue(tftypes.Bool, false),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{}),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, "[]"),
-					"connections_json": tftypes.NewValue(tftypes.String, "{}"),
-					"settings_json":    tftypes.NewValue(tftypes.String, nil),
-					"created_at":       tftypes.NewValue(tftypes.String, nil),
-					"updated_at":       tftypes.NewValue(tftypes.String, nil),
-					"version_id":       tftypes.NewValue(tftypes.String, nil),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, nil),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, nil),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"id":                         tftypes.NewValue(tftypes.String, "test-workflow-id"),
+					"name":                       tftypes.NewValue(tftypes.String, "test"),
+					"active":                     tftypes.NewValue(tftypes.Bool, false),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{}),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, "[]"),
+					"connections_json":           tftypes.NewValue(tftypes.String, "{}"),
+					"settings_json":              tftypes.NewValue(tftypes.String, nil),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, nil),
+					"updated_at":                 tftypes.NewValue(tftypes.String, nil),
+					"version_id":                 tftypes.NewValue(tftypes.String, nil),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, nil),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, nil),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 				}
 
 				stateRaw := tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), rawState)
@@ -605,21 +610,22 @@ func TestWorkflowResource_Delete_Internal(t *testing.T) {
 
 				// Build state with all required attributes
 				rawState := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, "test-workflow-id"),
-					"name":             tftypes.NewValue(tftypes.String, "test"),
-					"active":           tftypes.NewValue(tftypes.Bool, false),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{}),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, "[]"),
-					"connections_json": tftypes.NewValue(tftypes.String, "{}"),
-					"settings_json":    tftypes.NewValue(tftypes.String, nil),
-					"created_at":       tftypes.NewValue(tftypes.String, nil),
-					"updated_at":       tftypes.NewValue(tftypes.String, nil),
-					"version_id":       tftypes.NewValue(tftypes.String, nil),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, nil),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, nil),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"id":                         tftypes.NewValue(tftypes.String, "test-workflow-id"),
+					"name":                       tftypes.NewValue(tftypes.String, "test"),
+					"active":                     tftypes.NewValue(tftypes.Bool, false),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{}),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, "[]"),
+					"connections_json":           tftypes.NewValue(tftypes.String, "{}"),
+					"settings_json":              tftypes.NewValue(tftypes.String, nil),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, nil),
+					"updated_at":                 tftypes.NewValue(tftypes.String, nil),
+					"version_id":                 tftypes.NewValue(tftypes.String, nil),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, nil),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, nil),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 				}
 
 				stateRaw := tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), rawState)
@@ -859,7 +865,7 @@ func TestWorkflowResource_schemaAttributes(t *testing.T) {
 				r := &WorkflowResource{}
 				attrs := r.schemaAttributes()
 				assert.NotNil(t, attrs)
-				assert.Equal(t, 15, len(attrs), "Should have exactly 15 attributes")
+				assert.Equal(t, 16, len(attrs), "Should have exactly 16 attributes")
 			},
 		},
 		{
@@ -931,7 +937,7 @@ func TestWorkflowResource_schemaAttributes(t *testing.T) {
 					"id", "name", "active", "tags", "project_id",
 					"nodes_json", "connections_json", "settings_json",
 					"created_at", "updated_at", "version_id",
-					"is_archived", "trigger_count", "meta", "pin_data",
+					"is_archived", "trigger_count", "meta", "pin_data", "allow_error_workflow_reset",
 				}
 				assert.Equal(t, len(expectedKeys), len(attrs), "Should have no duplicate keys")
 			},
@@ -1213,6 +1219,25 @@ func TestWorkflowResource_addJSONAttributes(t *testing.T) {
 	}
 }
 
+// TestWorkflowResource_addSettingsOptionAttributes tests the addSettingsOptionAttributes method.
+func TestWorkflowResource_addSettingsOptionAttributes(t *testing.T) {
+	t.Parallel()
+
+	r := &WorkflowResource{}
+	attrs := make(map[string]schema.Attribute)
+
+	r.addSettingsOptionAttributes(attrs)
+
+	assert.Len(t, attrs, 1)
+	attr, ok := attrs["allow_error_workflow_reset"].(schema.BoolAttribute)
+	assert.True(t, ok)
+	assert.True(t, attr.Optional)
+	// No default: a null value means false, so existing configurations get no diff.
+	assert.False(t, attr.Computed)
+	assert.Nil(t, attr.Default)
+	assert.Contains(t, attr.MarkdownDescription, "2.5")
+}
+
 // TestWorkflowResource_addMetadataAttributes tests the addMetadataAttributes private method.
 func TestWorkflowResource_addMetadataAttributes(t *testing.T) {
 	tests := []struct {
@@ -1457,39 +1482,41 @@ func TestWorkflowResource_Create_Complete(t *testing.T) {
 				r := &WorkflowResource{client: n8nClient}
 
 				rawPlan := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, nil),
-					"name":             tftypes.NewValue(tftypes.String, "Test"),
-					"active":           tftypes.NewValue(tftypes.Bool, nil),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, "invalid json"),
-					"connections_json": tftypes.NewValue(tftypes.String, nil),
-					"settings_json":    tftypes.NewValue(tftypes.String, nil),
-					"created_at":       tftypes.NewValue(tftypes.String, nil),
-					"updated_at":       tftypes.NewValue(tftypes.String, nil),
-					"version_id":       tftypes.NewValue(tftypes.String, nil),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, nil),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, nil),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"id":                         tftypes.NewValue(tftypes.String, nil),
+					"name":                       tftypes.NewValue(tftypes.String, "Test"),
+					"active":                     tftypes.NewValue(tftypes.Bool, nil),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, "invalid json"),
+					"connections_json":           tftypes.NewValue(tftypes.String, nil),
+					"settings_json":              tftypes.NewValue(tftypes.String, nil),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, nil),
+					"updated_at":                 tftypes.NewValue(tftypes.String, nil),
+					"version_id":                 tftypes.NewValue(tftypes.String, nil),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, nil),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, nil),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 				}
 				objectType := tftypes.Object{
 					AttributeTypes: map[string]tftypes.Type{
-						"id":               tftypes.String,
-						"name":             tftypes.String,
-						"active":           tftypes.Bool,
-						"tags":             tftypes.Set{ElementType: tftypes.String},
-						"project_id":       tftypes.String,
-						"nodes_json":       tftypes.String,
-						"connections_json": tftypes.String,
-						"settings_json":    tftypes.String,
-						"created_at":       tftypes.String,
-						"updated_at":       tftypes.String,
-						"version_id":       tftypes.String,
-						"is_archived":      tftypes.Bool,
-						"trigger_count":    tftypes.Number,
-						"meta":             tftypes.Map{ElementType: tftypes.String},
-						"pin_data":         tftypes.Map{ElementType: tftypes.String},
+						"id":                         tftypes.String,
+						"name":                       tftypes.String,
+						"active":                     tftypes.Bool,
+						"tags":                       tftypes.Set{ElementType: tftypes.String},
+						"project_id":                 tftypes.String,
+						"nodes_json":                 tftypes.String,
+						"connections_json":           tftypes.String,
+						"settings_json":              tftypes.String,
+						"allow_error_workflow_reset": tftypes.Bool,
+						"created_at":                 tftypes.String,
+						"updated_at":                 tftypes.String,
+						"version_id":                 tftypes.String,
+						"is_archived":                tftypes.Bool,
+						"trigger_count":              tftypes.Number,
+						"meta":                       tftypes.Map{ElementType: tftypes.String},
+						"pin_data":                   tftypes.Map{ElementType: tftypes.String},
 					},
 				}
 
@@ -1526,39 +1553,41 @@ func TestWorkflowResource_Create_Complete(t *testing.T) {
 				r := &WorkflowResource{client: n8nClient}
 
 				rawPlan := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, nil),
-					"name":             tftypes.NewValue(tftypes.String, "Test"),
-					"active":           tftypes.NewValue(tftypes.Bool, nil),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, "[]"),
-					"connections_json": tftypes.NewValue(tftypes.String, "{}"),
-					"settings_json":    tftypes.NewValue(tftypes.String, "{}"),
-					"created_at":       tftypes.NewValue(tftypes.String, nil),
-					"updated_at":       tftypes.NewValue(tftypes.String, nil),
-					"version_id":       tftypes.NewValue(tftypes.String, nil),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, nil),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, nil),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"id":                         tftypes.NewValue(tftypes.String, nil),
+					"name":                       tftypes.NewValue(tftypes.String, "Test"),
+					"active":                     tftypes.NewValue(tftypes.Bool, nil),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, "[]"),
+					"connections_json":           tftypes.NewValue(tftypes.String, "{}"),
+					"settings_json":              tftypes.NewValue(tftypes.String, "{}"),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, nil),
+					"updated_at":                 tftypes.NewValue(tftypes.String, nil),
+					"version_id":                 tftypes.NewValue(tftypes.String, nil),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, nil),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, nil),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 				}
 				objectType := tftypes.Object{
 					AttributeTypes: map[string]tftypes.Type{
-						"id":               tftypes.String,
-						"name":             tftypes.String,
-						"active":           tftypes.Bool,
-						"tags":             tftypes.Set{ElementType: tftypes.String},
-						"project_id":       tftypes.String,
-						"nodes_json":       tftypes.String,
-						"connections_json": tftypes.String,
-						"settings_json":    tftypes.String,
-						"created_at":       tftypes.String,
-						"updated_at":       tftypes.String,
-						"version_id":       tftypes.String,
-						"is_archived":      tftypes.Bool,
-						"trigger_count":    tftypes.Number,
-						"meta":             tftypes.Map{ElementType: tftypes.String},
-						"pin_data":         tftypes.Map{ElementType: tftypes.String},
+						"id":                         tftypes.String,
+						"name":                       tftypes.String,
+						"active":                     tftypes.Bool,
+						"tags":                       tftypes.Set{ElementType: tftypes.String},
+						"project_id":                 tftypes.String,
+						"nodes_json":                 tftypes.String,
+						"connections_json":           tftypes.String,
+						"settings_json":              tftypes.String,
+						"allow_error_workflow_reset": tftypes.Bool,
+						"created_at":                 tftypes.String,
+						"updated_at":                 tftypes.String,
+						"version_id":                 tftypes.String,
+						"is_archived":                tftypes.Bool,
+						"trigger_count":              tftypes.Number,
+						"meta":                       tftypes.Map{ElementType: tftypes.String},
+						"pin_data":                   tftypes.Map{ElementType: tftypes.String},
 					},
 				}
 
@@ -1612,39 +1641,41 @@ func TestWorkflowResource_Create_Complete(t *testing.T) {
 				r := &WorkflowResource{client: n8nClient}
 
 				rawPlan := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, nil),
-					"name":             tftypes.NewValue(tftypes.String, "Test"),
-					"active":           tftypes.NewValue(tftypes.Bool, nil),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{tftypes.NewValue(tftypes.String, "tag1")}),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, "[]"),
-					"connections_json": tftypes.NewValue(tftypes.String, "{}"),
-					"settings_json":    tftypes.NewValue(tftypes.String, "{}"),
-					"created_at":       tftypes.NewValue(tftypes.String, nil),
-					"updated_at":       tftypes.NewValue(tftypes.String, nil),
-					"version_id":       tftypes.NewValue(tftypes.String, nil),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, nil),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, nil),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"id":                         tftypes.NewValue(tftypes.String, nil),
+					"name":                       tftypes.NewValue(tftypes.String, "Test"),
+					"active":                     tftypes.NewValue(tftypes.Bool, nil),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{tftypes.NewValue(tftypes.String, "tag1")}),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, "[]"),
+					"connections_json":           tftypes.NewValue(tftypes.String, "{}"),
+					"settings_json":              tftypes.NewValue(tftypes.String, "{}"),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, nil),
+					"updated_at":                 tftypes.NewValue(tftypes.String, nil),
+					"version_id":                 tftypes.NewValue(tftypes.String, nil),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, nil),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, nil),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 				}
 				objectType := tftypes.Object{
 					AttributeTypes: map[string]tftypes.Type{
-						"id":               tftypes.String,
-						"name":             tftypes.String,
-						"active":           tftypes.Bool,
-						"tags":             tftypes.Set{ElementType: tftypes.String},
-						"project_id":       tftypes.String,
-						"nodes_json":       tftypes.String,
-						"connections_json": tftypes.String,
-						"settings_json":    tftypes.String,
-						"created_at":       tftypes.String,
-						"updated_at":       tftypes.String,
-						"version_id":       tftypes.String,
-						"is_archived":      tftypes.Bool,
-						"trigger_count":    tftypes.Number,
-						"meta":             tftypes.Map{ElementType: tftypes.String},
-						"pin_data":         tftypes.Map{ElementType: tftypes.String},
+						"id":                         tftypes.String,
+						"name":                       tftypes.String,
+						"active":                     tftypes.Bool,
+						"tags":                       tftypes.Set{ElementType: tftypes.String},
+						"project_id":                 tftypes.String,
+						"nodes_json":                 tftypes.String,
+						"connections_json":           tftypes.String,
+						"settings_json":              tftypes.String,
+						"allow_error_workflow_reset": tftypes.Bool,
+						"created_at":                 tftypes.String,
+						"updated_at":                 tftypes.String,
+						"version_id":                 tftypes.String,
+						"is_archived":                tftypes.Bool,
+						"trigger_count":              tftypes.Number,
+						"meta":                       tftypes.Map{ElementType: tftypes.String},
+						"pin_data":                   tftypes.Map{ElementType: tftypes.String},
 					},
 				}
 
@@ -1694,39 +1725,41 @@ func TestWorkflowResource_Create_Complete(t *testing.T) {
 				r := &WorkflowResource{client: n8nClient}
 
 				rawPlan := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, nil),
-					"name":             tftypes.NewValue(tftypes.String, "Test"),
-					"active":           tftypes.NewValue(tftypes.Bool, nil),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, "[]"),
-					"connections_json": tftypes.NewValue(tftypes.String, "{}"),
-					"settings_json":    tftypes.NewValue(tftypes.String, "{}"),
-					"created_at":       tftypes.NewValue(tftypes.String, nil),
-					"updated_at":       tftypes.NewValue(tftypes.String, nil),
-					"version_id":       tftypes.NewValue(tftypes.String, nil),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, nil),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, nil),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"id":                         tftypes.NewValue(tftypes.String, nil),
+					"name":                       tftypes.NewValue(tftypes.String, "Test"),
+					"active":                     tftypes.NewValue(tftypes.Bool, nil),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, "[]"),
+					"connections_json":           tftypes.NewValue(tftypes.String, "{}"),
+					"settings_json":              tftypes.NewValue(tftypes.String, "{}"),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, nil),
+					"updated_at":                 tftypes.NewValue(tftypes.String, nil),
+					"version_id":                 tftypes.NewValue(tftypes.String, nil),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, nil),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, nil),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 				}
 				objectType := tftypes.Object{
 					AttributeTypes: map[string]tftypes.Type{
-						"id":               tftypes.String,
-						"name":             tftypes.String,
-						"active":           tftypes.Bool,
-						"tags":             tftypes.Set{ElementType: tftypes.String},
-						"project_id":       tftypes.String,
-						"nodes_json":       tftypes.String,
-						"connections_json": tftypes.String,
-						"settings_json":    tftypes.String,
-						"created_at":       tftypes.String,
-						"updated_at":       tftypes.String,
-						"version_id":       tftypes.String,
-						"is_archived":      tftypes.Bool,
-						"trigger_count":    tftypes.Number,
-						"meta":             tftypes.Map{ElementType: tftypes.String},
-						"pin_data":         tftypes.Map{ElementType: tftypes.String},
+						"id":                         tftypes.String,
+						"name":                       tftypes.String,
+						"active":                     tftypes.Bool,
+						"tags":                       tftypes.Set{ElementType: tftypes.String},
+						"project_id":                 tftypes.String,
+						"nodes_json":                 tftypes.String,
+						"connections_json":           tftypes.String,
+						"settings_json":              tftypes.String,
+						"allow_error_workflow_reset": tftypes.Bool,
+						"created_at":                 tftypes.String,
+						"updated_at":                 tftypes.String,
+						"version_id":                 tftypes.String,
+						"is_archived":                tftypes.Bool,
+						"trigger_count":              tftypes.Number,
+						"meta":                       tftypes.Map{ElementType: tftypes.String},
+						"pin_data":                   tftypes.Map{ElementType: tftypes.String},
 					},
 				}
 
@@ -1779,39 +1812,41 @@ func TestWorkflowResource_Read_Complete(t *testing.T) {
 				r := &WorkflowResource{client: n8nClient}
 
 				rawState := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, "wf-123"),
-					"name":             tftypes.NewValue(tftypes.String, "Test"),
-					"active":           tftypes.NewValue(tftypes.Bool, false),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{}),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, "[]"),
-					"connections_json": tftypes.NewValue(tftypes.String, "{}"),
-					"settings_json":    tftypes.NewValue(tftypes.String, "{}"),
-					"created_at":       tftypes.NewValue(tftypes.String, "2025-01-01T00:00:00Z"),
-					"updated_at":       tftypes.NewValue(tftypes.String, "2025-01-01T00:00:00Z"),
-					"version_id":       tftypes.NewValue(tftypes.String, "v1"),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, false),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, 0),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{}),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{}),
+					"id":                         tftypes.NewValue(tftypes.String, "wf-123"),
+					"name":                       tftypes.NewValue(tftypes.String, "Test"),
+					"active":                     tftypes.NewValue(tftypes.Bool, false),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{}),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, "[]"),
+					"connections_json":           tftypes.NewValue(tftypes.String, "{}"),
+					"settings_json":              tftypes.NewValue(tftypes.String, "{}"),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, "2025-01-01T00:00:00Z"),
+					"updated_at":                 tftypes.NewValue(tftypes.String, "2025-01-01T00:00:00Z"),
+					"version_id":                 tftypes.NewValue(tftypes.String, "v1"),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, false),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, 0),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{}),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{}),
 				}
 				objectType := tftypes.Object{
 					AttributeTypes: map[string]tftypes.Type{
-						"id":               tftypes.String,
-						"name":             tftypes.String,
-						"active":           tftypes.Bool,
-						"tags":             tftypes.Set{ElementType: tftypes.String},
-						"project_id":       tftypes.String,
-						"nodes_json":       tftypes.String,
-						"connections_json": tftypes.String,
-						"settings_json":    tftypes.String,
-						"created_at":       tftypes.String,
-						"updated_at":       tftypes.String,
-						"version_id":       tftypes.String,
-						"is_archived":      tftypes.Bool,
-						"trigger_count":    tftypes.Number,
-						"meta":             tftypes.Map{ElementType: tftypes.String},
-						"pin_data":         tftypes.Map{ElementType: tftypes.String},
+						"id":                         tftypes.String,
+						"name":                       tftypes.String,
+						"active":                     tftypes.Bool,
+						"tags":                       tftypes.Set{ElementType: tftypes.String},
+						"project_id":                 tftypes.String,
+						"nodes_json":                 tftypes.String,
+						"connections_json":           tftypes.String,
+						"settings_json":              tftypes.String,
+						"allow_error_workflow_reset": tftypes.Bool,
+						"created_at":                 tftypes.String,
+						"updated_at":                 tftypes.String,
+						"version_id":                 tftypes.String,
+						"is_archived":                tftypes.Bool,
+						"trigger_count":              tftypes.Number,
+						"meta":                       tftypes.Map{ElementType: tftypes.String},
+						"pin_data":                   tftypes.Map{ElementType: tftypes.String},
 					},
 				}
 
@@ -1861,39 +1896,41 @@ func TestWorkflowResource_Read_Complete(t *testing.T) {
 				r := &WorkflowResource{client: n8nClient}
 
 				rawState := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, "wf-123"),
-					"name":             tftypes.NewValue(tftypes.String, "Test"),
-					"active":           tftypes.NewValue(tftypes.Bool, false),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{}),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, "[]"),
-					"connections_json": tftypes.NewValue(tftypes.String, "{}"),
-					"settings_json":    tftypes.NewValue(tftypes.String, "{}"),
-					"created_at":       tftypes.NewValue(tftypes.String, "2025-01-01T00:00:00Z"),
-					"updated_at":       tftypes.NewValue(tftypes.String, "2025-01-01T00:00:00Z"),
-					"version_id":       tftypes.NewValue(tftypes.String, "v1"),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, false),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, 0),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{}),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{}),
+					"id":                         tftypes.NewValue(tftypes.String, "wf-123"),
+					"name":                       tftypes.NewValue(tftypes.String, "Test"),
+					"active":                     tftypes.NewValue(tftypes.Bool, false),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{}),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, "[]"),
+					"connections_json":           tftypes.NewValue(tftypes.String, "{}"),
+					"settings_json":              tftypes.NewValue(tftypes.String, "{}"),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, "2025-01-01T00:00:00Z"),
+					"updated_at":                 tftypes.NewValue(tftypes.String, "2025-01-01T00:00:00Z"),
+					"version_id":                 tftypes.NewValue(tftypes.String, "v1"),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, false),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, 0),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{}),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{}),
 				}
 				objectType := tftypes.Object{
 					AttributeTypes: map[string]tftypes.Type{
-						"id":               tftypes.String,
-						"name":             tftypes.String,
-						"active":           tftypes.Bool,
-						"tags":             tftypes.Set{ElementType: tftypes.String},
-						"project_id":       tftypes.String,
-						"nodes_json":       tftypes.String,
-						"connections_json": tftypes.String,
-						"settings_json":    tftypes.String,
-						"created_at":       tftypes.String,
-						"updated_at":       tftypes.String,
-						"version_id":       tftypes.String,
-						"is_archived":      tftypes.Bool,
-						"trigger_count":    tftypes.Number,
-						"meta":             tftypes.Map{ElementType: tftypes.String},
-						"pin_data":         tftypes.Map{ElementType: tftypes.String},
+						"id":                         tftypes.String,
+						"name":                       tftypes.String,
+						"active":                     tftypes.Bool,
+						"tags":                       tftypes.Set{ElementType: tftypes.String},
+						"project_id":                 tftypes.String,
+						"nodes_json":                 tftypes.String,
+						"connections_json":           tftypes.String,
+						"settings_json":              tftypes.String,
+						"allow_error_workflow_reset": tftypes.Bool,
+						"created_at":                 tftypes.String,
+						"updated_at":                 tftypes.String,
+						"version_id":                 tftypes.String,
+						"is_archived":                tftypes.Bool,
+						"trigger_count":              tftypes.Number,
+						"meta":                       tftypes.Map{ElementType: tftypes.String},
+						"pin_data":                   tftypes.Map{ElementType: tftypes.String},
 					},
 				}
 
@@ -1945,39 +1982,41 @@ func TestWorkflowResource_Update_Complete(t *testing.T) {
 				}
 
 				rawPlan := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, "wf-123"),
-					"name":             tftypes.NewValue(tftypes.String, "Test"),
-					"active":           tftypes.NewValue(tftypes.Bool, false),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{}),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, "[]"),
-					"connections_json": tftypes.NewValue(tftypes.String, "{}"),
-					"settings_json":    tftypes.NewValue(tftypes.String, "{}"),
-					"created_at":       tftypes.NewValue(tftypes.String, nil),
-					"updated_at":       tftypes.NewValue(tftypes.String, nil),
-					"version_id":       tftypes.NewValue(tftypes.String, nil),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, nil),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, nil),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"id":                         tftypes.NewValue(tftypes.String, "wf-123"),
+					"name":                       tftypes.NewValue(tftypes.String, "Test"),
+					"active":                     tftypes.NewValue(tftypes.Bool, false),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{}),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, "[]"),
+					"connections_json":           tftypes.NewValue(tftypes.String, "{}"),
+					"settings_json":              tftypes.NewValue(tftypes.String, "{}"),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, nil),
+					"updated_at":                 tftypes.NewValue(tftypes.String, nil),
+					"version_id":                 tftypes.NewValue(tftypes.String, nil),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, nil),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, nil),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 				}
 				objectType := tftypes.Object{
 					AttributeTypes: map[string]tftypes.Type{
-						"id":               tftypes.String,
-						"name":             tftypes.String,
-						"active":           tftypes.Bool,
-						"tags":             tftypes.Set{ElementType: tftypes.String},
-						"project_id":       tftypes.String,
-						"nodes_json":       tftypes.String,
-						"connections_json": tftypes.String,
-						"settings_json":    tftypes.String,
-						"created_at":       tftypes.String,
-						"updated_at":       tftypes.String,
-						"version_id":       tftypes.String,
-						"is_archived":      tftypes.Bool,
-						"trigger_count":    tftypes.Number,
-						"meta":             tftypes.Map{ElementType: tftypes.String},
-						"pin_data":         tftypes.Map{ElementType: tftypes.String},
+						"id":                         tftypes.String,
+						"name":                       tftypes.String,
+						"active":                     tftypes.Bool,
+						"tags":                       tftypes.Set{ElementType: tftypes.String},
+						"project_id":                 tftypes.String,
+						"nodes_json":                 tftypes.String,
+						"connections_json":           tftypes.String,
+						"settings_json":              tftypes.String,
+						"allow_error_workflow_reset": tftypes.Bool,
+						"created_at":                 tftypes.String,
+						"updated_at":                 tftypes.String,
+						"version_id":                 tftypes.String,
+						"is_archived":                tftypes.Bool,
+						"trigger_count":              tftypes.Number,
+						"meta":                       tftypes.Map{ElementType: tftypes.String},
+						"pin_data":                   tftypes.Map{ElementType: tftypes.String},
 					},
 				}
 
@@ -2017,39 +2056,41 @@ func TestWorkflowResource_Update_Complete(t *testing.T) {
 				r := &WorkflowResource{client: n8nClient}
 
 				rawPlan := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, "wf-123"),
-					"name":             tftypes.NewValue(tftypes.String, "Test"),
-					"active":           tftypes.NewValue(tftypes.Bool, false),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, "invalid json"),
-					"connections_json": tftypes.NewValue(tftypes.String, nil),
-					"settings_json":    tftypes.NewValue(tftypes.String, nil),
-					"created_at":       tftypes.NewValue(tftypes.String, nil),
-					"updated_at":       tftypes.NewValue(tftypes.String, nil),
-					"version_id":       tftypes.NewValue(tftypes.String, nil),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, nil),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, nil),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"id":                         tftypes.NewValue(tftypes.String, "wf-123"),
+					"name":                       tftypes.NewValue(tftypes.String, "Test"),
+					"active":                     tftypes.NewValue(tftypes.Bool, false),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, "invalid json"),
+					"connections_json":           tftypes.NewValue(tftypes.String, nil),
+					"settings_json":              tftypes.NewValue(tftypes.String, nil),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, nil),
+					"updated_at":                 tftypes.NewValue(tftypes.String, nil),
+					"version_id":                 tftypes.NewValue(tftypes.String, nil),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, nil),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, nil),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 				}
 				objectType := tftypes.Object{
 					AttributeTypes: map[string]tftypes.Type{
-						"id":               tftypes.String,
-						"name":             tftypes.String,
-						"active":           tftypes.Bool,
-						"tags":             tftypes.Set{ElementType: tftypes.String},
-						"project_id":       tftypes.String,
-						"nodes_json":       tftypes.String,
-						"connections_json": tftypes.String,
-						"settings_json":    tftypes.String,
-						"created_at":       tftypes.String,
-						"updated_at":       tftypes.String,
-						"version_id":       tftypes.String,
-						"is_archived":      tftypes.Bool,
-						"trigger_count":    tftypes.Number,
-						"meta":             tftypes.Map{ElementType: tftypes.String},
-						"pin_data":         tftypes.Map{ElementType: tftypes.String},
+						"id":                         tftypes.String,
+						"name":                       tftypes.String,
+						"active":                     tftypes.Bool,
+						"tags":                       tftypes.Set{ElementType: tftypes.String},
+						"project_id":                 tftypes.String,
+						"nodes_json":                 tftypes.String,
+						"connections_json":           tftypes.String,
+						"settings_json":              tftypes.String,
+						"allow_error_workflow_reset": tftypes.Bool,
+						"created_at":                 tftypes.String,
+						"updated_at":                 tftypes.String,
+						"version_id":                 tftypes.String,
+						"is_archived":                tftypes.Bool,
+						"trigger_count":              tftypes.Number,
+						"meta":                       tftypes.Map{ElementType: tftypes.String},
+						"pin_data":                   tftypes.Map{ElementType: tftypes.String},
 					},
 				}
 
@@ -2093,56 +2134,59 @@ func TestWorkflowResource_Update_Complete(t *testing.T) {
 				r := &WorkflowResource{client: n8nClient}
 
 				rawPlan := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, "wf-123"),
-					"name":             tftypes.NewValue(tftypes.String, "Test"),
-					"active":           tftypes.NewValue(tftypes.Bool, true),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, "[]"),
-					"connections_json": tftypes.NewValue(tftypes.String, "{}"),
-					"settings_json":    tftypes.NewValue(tftypes.String, "{}"),
-					"created_at":       tftypes.NewValue(tftypes.String, nil),
-					"updated_at":       tftypes.NewValue(tftypes.String, nil),
-					"version_id":       tftypes.NewValue(tftypes.String, nil),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, nil),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, nil),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"id":                         tftypes.NewValue(tftypes.String, "wf-123"),
+					"name":                       tftypes.NewValue(tftypes.String, "Test"),
+					"active":                     tftypes.NewValue(tftypes.Bool, true),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, "[]"),
+					"connections_json":           tftypes.NewValue(tftypes.String, "{}"),
+					"settings_json":              tftypes.NewValue(tftypes.String, "{}"),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, nil),
+					"updated_at":                 tftypes.NewValue(tftypes.String, nil),
+					"version_id":                 tftypes.NewValue(tftypes.String, nil),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, nil),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, nil),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 				}
 				rawState := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, "wf-123"),
-					"name":             tftypes.NewValue(tftypes.String, "Test"),
-					"active":           tftypes.NewValue(tftypes.Bool, false),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, "[]"),
-					"connections_json": tftypes.NewValue(tftypes.String, "{}"),
-					"settings_json":    tftypes.NewValue(tftypes.String, "{}"),
-					"created_at":       tftypes.NewValue(tftypes.String, nil),
-					"updated_at":       tftypes.NewValue(tftypes.String, nil),
-					"version_id":       tftypes.NewValue(tftypes.String, nil),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, nil),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, nil),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"id":                         tftypes.NewValue(tftypes.String, "wf-123"),
+					"name":                       tftypes.NewValue(tftypes.String, "Test"),
+					"active":                     tftypes.NewValue(tftypes.Bool, false),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, "[]"),
+					"connections_json":           tftypes.NewValue(tftypes.String, "{}"),
+					"settings_json":              tftypes.NewValue(tftypes.String, "{}"),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, nil),
+					"updated_at":                 tftypes.NewValue(tftypes.String, nil),
+					"version_id":                 tftypes.NewValue(tftypes.String, nil),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, nil),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, nil),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 				}
 				objectType := tftypes.Object{
 					AttributeTypes: map[string]tftypes.Type{
-						"id":               tftypes.String,
-						"name":             tftypes.String,
-						"active":           tftypes.Bool,
-						"tags":             tftypes.Set{ElementType: tftypes.String},
-						"project_id":       tftypes.String,
-						"nodes_json":       tftypes.String,
-						"connections_json": tftypes.String,
-						"settings_json":    tftypes.String,
-						"created_at":       tftypes.String,
-						"updated_at":       tftypes.String,
-						"version_id":       tftypes.String,
-						"is_archived":      tftypes.Bool,
-						"trigger_count":    tftypes.Number,
-						"meta":             tftypes.Map{ElementType: tftypes.String},
-						"pin_data":         tftypes.Map{ElementType: tftypes.String},
+						"id":                         tftypes.String,
+						"name":                       tftypes.String,
+						"active":                     tftypes.Bool,
+						"tags":                       tftypes.Set{ElementType: tftypes.String},
+						"project_id":                 tftypes.String,
+						"nodes_json":                 tftypes.String,
+						"connections_json":           tftypes.String,
+						"settings_json":              tftypes.String,
+						"allow_error_workflow_reset": tftypes.Bool,
+						"created_at":                 tftypes.String,
+						"updated_at":                 tftypes.String,
+						"version_id":                 tftypes.String,
+						"is_archived":                tftypes.Bool,
+						"trigger_count":              tftypes.Number,
+						"meta":                       tftypes.Map{ElementType: tftypes.String},
+						"pin_data":                   tftypes.Map{ElementType: tftypes.String},
 					},
 				}
 
@@ -2182,39 +2226,41 @@ func TestWorkflowResource_Update_Complete(t *testing.T) {
 				r := &WorkflowResource{client: n8nClient}
 
 				rawPlan := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, "wf-123"),
-					"name":             tftypes.NewValue(tftypes.String, "Test"),
-					"active":           tftypes.NewValue(tftypes.Bool, false),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, "[]"),
-					"connections_json": tftypes.NewValue(tftypes.String, "{}"),
-					"settings_json":    tftypes.NewValue(tftypes.String, "{}"),
-					"created_at":       tftypes.NewValue(tftypes.String, nil),
-					"updated_at":       tftypes.NewValue(tftypes.String, nil),
-					"version_id":       tftypes.NewValue(tftypes.String, nil),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, nil),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, nil),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"id":                         tftypes.NewValue(tftypes.String, "wf-123"),
+					"name":                       tftypes.NewValue(tftypes.String, "Test"),
+					"active":                     tftypes.NewValue(tftypes.Bool, false),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, "[]"),
+					"connections_json":           tftypes.NewValue(tftypes.String, "{}"),
+					"settings_json":              tftypes.NewValue(tftypes.String, "{}"),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, nil),
+					"updated_at":                 tftypes.NewValue(tftypes.String, nil),
+					"version_id":                 tftypes.NewValue(tftypes.String, nil),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, nil),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, nil),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 				}
 				objectType := tftypes.Object{
 					AttributeTypes: map[string]tftypes.Type{
-						"id":               tftypes.String,
-						"name":             tftypes.String,
-						"active":           tftypes.Bool,
-						"tags":             tftypes.Set{ElementType: tftypes.String},
-						"project_id":       tftypes.String,
-						"nodes_json":       tftypes.String,
-						"connections_json": tftypes.String,
-						"settings_json":    tftypes.String,
-						"created_at":       tftypes.String,
-						"updated_at":       tftypes.String,
-						"version_id":       tftypes.String,
-						"is_archived":      tftypes.Bool,
-						"trigger_count":    tftypes.Number,
-						"meta":             tftypes.Map{ElementType: tftypes.String},
-						"pin_data":         tftypes.Map{ElementType: tftypes.String},
+						"id":                         tftypes.String,
+						"name":                       tftypes.String,
+						"active":                     tftypes.Bool,
+						"tags":                       tftypes.Set{ElementType: tftypes.String},
+						"project_id":                 tftypes.String,
+						"nodes_json":                 tftypes.String,
+						"connections_json":           tftypes.String,
+						"settings_json":              tftypes.String,
+						"allow_error_workflow_reset": tftypes.Bool,
+						"created_at":                 tftypes.String,
+						"updated_at":                 tftypes.String,
+						"version_id":                 tftypes.String,
+						"is_archived":                tftypes.Bool,
+						"trigger_count":              tftypes.Number,
+						"meta":                       tftypes.Map{ElementType: tftypes.String},
+						"pin_data":                   tftypes.Map{ElementType: tftypes.String},
 					},
 				}
 
@@ -2272,39 +2318,41 @@ func TestWorkflowResource_Update_Complete(t *testing.T) {
 				r := &WorkflowResource{client: n8nClient}
 
 				rawPlan := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, "wf-123"),
-					"name":             tftypes.NewValue(tftypes.String, "Test"),
-					"active":           tftypes.NewValue(tftypes.Bool, false),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{tftypes.NewValue(tftypes.String, "tag1")}),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, "[]"),
-					"connections_json": tftypes.NewValue(tftypes.String, "{}"),
-					"settings_json":    tftypes.NewValue(tftypes.String, "{}"),
-					"created_at":       tftypes.NewValue(tftypes.String, nil),
-					"updated_at":       tftypes.NewValue(tftypes.String, nil),
-					"version_id":       tftypes.NewValue(tftypes.String, nil),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, nil),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, nil),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"id":                         tftypes.NewValue(tftypes.String, "wf-123"),
+					"name":                       tftypes.NewValue(tftypes.String, "Test"),
+					"active":                     tftypes.NewValue(tftypes.Bool, false),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, []tftypes.Value{tftypes.NewValue(tftypes.String, "tag1")}),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, "[]"),
+					"connections_json":           tftypes.NewValue(tftypes.String, "{}"),
+					"settings_json":              tftypes.NewValue(tftypes.String, "{}"),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, nil),
+					"updated_at":                 tftypes.NewValue(tftypes.String, nil),
+					"version_id":                 tftypes.NewValue(tftypes.String, nil),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, nil),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, nil),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 				}
 				objectType := tftypes.Object{
 					AttributeTypes: map[string]tftypes.Type{
-						"id":               tftypes.String,
-						"name":             tftypes.String,
-						"active":           tftypes.Bool,
-						"tags":             tftypes.Set{ElementType: tftypes.String},
-						"project_id":       tftypes.String,
-						"nodes_json":       tftypes.String,
-						"connections_json": tftypes.String,
-						"settings_json":    tftypes.String,
-						"created_at":       tftypes.String,
-						"updated_at":       tftypes.String,
-						"version_id":       tftypes.String,
-						"is_archived":      tftypes.Bool,
-						"trigger_count":    tftypes.Number,
-						"meta":             tftypes.Map{ElementType: tftypes.String},
-						"pin_data":         tftypes.Map{ElementType: tftypes.String},
+						"id":                         tftypes.String,
+						"name":                       tftypes.String,
+						"active":                     tftypes.Bool,
+						"tags":                       tftypes.Set{ElementType: tftypes.String},
+						"project_id":                 tftypes.String,
+						"nodes_json":                 tftypes.String,
+						"connections_json":           tftypes.String,
+						"settings_json":              tftypes.String,
+						"allow_error_workflow_reset": tftypes.Bool,
+						"created_at":                 tftypes.String,
+						"updated_at":                 tftypes.String,
+						"version_id":                 tftypes.String,
+						"is_archived":                tftypes.Bool,
+						"trigger_count":              tftypes.Number,
+						"meta":                       tftypes.Map{ElementType: tftypes.String},
+						"pin_data":                   tftypes.Map{ElementType: tftypes.String},
 					},
 				}
 
@@ -2358,39 +2406,41 @@ func TestWorkflowResource_Update_Complete(t *testing.T) {
 				r := &WorkflowResource{client: n8nClient}
 
 				rawPlan := map[string]tftypes.Value{
-					"id":               tftypes.NewValue(tftypes.String, "wf-123"),
-					"name":             tftypes.NewValue(tftypes.String, "Updated"),
-					"active":           tftypes.NewValue(tftypes.Bool, false),
-					"tags":             tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
-					"project_id":       tftypes.NewValue(tftypes.String, nil),
-					"nodes_json":       tftypes.NewValue(tftypes.String, "[]"),
-					"connections_json": tftypes.NewValue(tftypes.String, "{}"),
-					"settings_json":    tftypes.NewValue(tftypes.String, "{}"),
-					"created_at":       tftypes.NewValue(tftypes.String, nil),
-					"updated_at":       tftypes.NewValue(tftypes.String, nil),
-					"version_id":       tftypes.NewValue(tftypes.String, nil),
-					"is_archived":      tftypes.NewValue(tftypes.Bool, nil),
-					"trigger_count":    tftypes.NewValue(tftypes.Number, nil),
-					"meta":             tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
-					"pin_data":         tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"id":                         tftypes.NewValue(tftypes.String, "wf-123"),
+					"name":                       tftypes.NewValue(tftypes.String, "Updated"),
+					"active":                     tftypes.NewValue(tftypes.Bool, false),
+					"tags":                       tftypes.NewValue(tftypes.Set{ElementType: tftypes.String}, nil),
+					"project_id":                 tftypes.NewValue(tftypes.String, nil),
+					"nodes_json":                 tftypes.NewValue(tftypes.String, "[]"),
+					"connections_json":           tftypes.NewValue(tftypes.String, "{}"),
+					"settings_json":              tftypes.NewValue(tftypes.String, "{}"),
+					"allow_error_workflow_reset": tftypes.NewValue(tftypes.Bool, nil),
+					"created_at":                 tftypes.NewValue(tftypes.String, nil),
+					"updated_at":                 tftypes.NewValue(tftypes.String, nil),
+					"version_id":                 tftypes.NewValue(tftypes.String, nil),
+					"is_archived":                tftypes.NewValue(tftypes.Bool, nil),
+					"trigger_count":              tftypes.NewValue(tftypes.Number, nil),
+					"meta":                       tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
+					"pin_data":                   tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil),
 				}
 				objectType := tftypes.Object{
 					AttributeTypes: map[string]tftypes.Type{
-						"id":               tftypes.String,
-						"name":             tftypes.String,
-						"active":           tftypes.Bool,
-						"tags":             tftypes.Set{ElementType: tftypes.String},
-						"project_id":       tftypes.String,
-						"nodes_json":       tftypes.String,
-						"connections_json": tftypes.String,
-						"settings_json":    tftypes.String,
-						"created_at":       tftypes.String,
-						"updated_at":       tftypes.String,
-						"version_id":       tftypes.String,
-						"is_archived":      tftypes.Bool,
-						"trigger_count":    tftypes.Number,
-						"meta":             tftypes.Map{ElementType: tftypes.String},
-						"pin_data":         tftypes.Map{ElementType: tftypes.String},
+						"id":                         tftypes.String,
+						"name":                       tftypes.String,
+						"active":                     tftypes.Bool,
+						"tags":                       tftypes.Set{ElementType: tftypes.String},
+						"project_id":                 tftypes.String,
+						"nodes_json":                 tftypes.String,
+						"connections_json":           tftypes.String,
+						"settings_json":              tftypes.String,
+						"allow_error_workflow_reset": tftypes.Bool,
+						"created_at":                 tftypes.String,
+						"updated_at":                 tftypes.String,
+						"version_id":                 tftypes.String,
+						"is_archived":                tftypes.Bool,
+						"trigger_count":              tftypes.Number,
+						"meta":                       tftypes.Map{ElementType: tftypes.String},
+						"pin_data":                   tftypes.Map{ElementType: tftypes.String},
 					},
 				}
 
@@ -2799,6 +2849,96 @@ func TestWorkflowResource_executeUpdateLogic(t *testing.T) {
 				assert.True(t, result, "Should return true on success")
 				assert.False(t, resp.Diagnostics.HasError(), "Should not have diagnostics error")
 			}
+		})
+	}
+}
+
+// TestWorkflowResource_executeUpdateLogic_NullSettingRemoval tests a key removed with null in
+// settings_json through the whole update: the reset request, the response and the state written.
+func TestWorkflowResource_executeUpdateLogic_NullSettingRemoval(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name             string
+		responseSettings map[string]any
+		expectState      string
+	}{
+		{
+			name:             "success case - n8n removes the key and state keeps the null marker",
+			responseSettings: map[string]any{"executionOrder": "v1"},
+			expectState:      `{"executionOrder":"v1","timezone":null}`,
+		},
+		{
+			name:             "error case - n8n keeps the value and state reports it",
+			responseSettings: map[string]any{"executionOrder": "v1", "timezone": "America/Manaus"},
+			expectState:      `{"executionOrder":"v1","timezone":"America/Manaus"}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var mu sync.Mutex
+			sentSettings := []map[string]any{}
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				// Only PUT /workflows/{id} is expected.
+				if r.Method != http.MethodPut || r.URL.Path != "/workflows/wf-123" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				var body map[string]any
+				// Reject request bodies that are not valid JSON.
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				settings, _ := body["settings"].(map[string]any)
+				sentSettings = append(sentSettings, settings)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				json.NewEncoder(w).Encode(map[string]any{
+					"id":          "wf-123",
+					"name":        "Test Workflow",
+					"nodes":       []any{},
+					"connections": map[string]any{},
+					"settings":    tt.responseSettings,
+				})
+			})
+			n8nClient, server := setupTestClient(t, handler)
+			defer server.Close()
+
+			planned := `{"executionOrder":"v1","timezone":null}`
+			r := &WorkflowResource{client: n8nClient}
+			plan := &models.Resource{
+				Name:            types.StringValue("Test Workflow"),
+				NodesJSON:       types.StringValue(`[]`),
+				ConnectionsJSON: types.StringValue(`{}`),
+				SettingsJSON:    types.StringValue(planned),
+				Active:          types.BoolValue(false),
+				ProjectID:       types.StringValue("proj-1"),
+				Tags:            types.SetNull(types.StringType),
+			}
+			state := &models.Resource{
+				ID:           types.StringValue("wf-123"),
+				Active:       types.BoolValue(false),
+				ProjectID:    types.StringValue("proj-1"),
+				SettingsJSON: types.StringValue(`{"executionOrder":"v1","timezone":"America/Manaus"}`),
+			}
+			resp := &resource.UpdateResponse{}
+
+			ok := r.executeUpdateLogic(context.Background(), plan, state, resp)
+
+			mu.Lock()
+			defer mu.Unlock()
+			assert.True(t, ok)
+			assert.False(t, resp.Diagnostics.HasError())
+			assert.Equal(t, []map[string]any{{"executionOrder": "v1", "timezone": "DEFAULT"}}, sentSettings)
+			assert.Equal(t, tt.expectState, plan.SettingsJSON.ValueString())
+			// Terraform accepts the apply only when state equals the planned string.
+			assert.Equal(t, tt.expectState == planned, plan.SettingsJSON.ValueString() == planned)
 		})
 	}
 }
@@ -3257,6 +3397,301 @@ func TestWorkflowResource_performUpdateOperations(t *testing.T) {
 				assert.True(t, diags.HasError(), "Should have error")
 			} else {
 				assert.False(t, diags.HasError(), "Should not have error")
+			}
+		})
+	}
+}
+
+// TestWorkflowResource_performUpdateOperations_RemovedSettings tests that settings removed
+// from settings_json are reset in the update request, that resets stored as-is by older n8n
+// versions are reverted, and that keys the API cannot reset fail before any request is sent.
+func TestWorkflowResource_performUpdateOperations_RemovedSettings(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name             string
+		planSettJSON     string
+		stateSettJSON    string
+		responseSettings map[string]any
+		allowReset       bool
+		failFirst        bool
+		dropFirst        bool
+		failRestore      bool
+		ignoreRestore    bool
+		expectWarning    string
+		expectStored     map[string]any
+		expectPuts       int
+		expectSettings   []map[string]any
+		expectError      []string
+	}{
+		{
+			name:             "success case - removed timezone deleted by n8n",
+			planSettJSON:     `{"errorWorkflow":"wf-err","executionOrder":"v1"}`,
+			stateSettJSON:    `{"errorWorkflow":"wf-err","executionOrder":"v1","timezone":"America/Manaus"}`,
+			responseSettings: map[string]any{"errorWorkflow": "wf-err", "executionOrder": "v1"},
+			expectPuts:       1,
+			expectSettings: []map[string]any{
+				{"errorWorkflow": "wf-err", "executionOrder": "v1", "timezone": "DEFAULT"},
+			},
+		},
+		{
+			name:             "success case - unchanged settings are sent as declared",
+			planSettJSON:     `{"errorWorkflow":"wf-err","executionOrder":"v1"}`,
+			stateSettJSON:    `{"errorWorkflow":"wf-err","executionOrder":"v1"}`,
+			responseSettings: map[string]any{"errorWorkflow": "wf-err", "executionOrder": "v1"},
+			expectPuts:       1,
+			expectSettings: []map[string]any{
+				{"errorWorkflow": "wf-err", "executionOrder": "v1"},
+			},
+		},
+		{
+			name:             "success case - declared DEFAULT echoed back is not reverted",
+			planSettJSON:     `{"executionOrder":"v1","timezone":"DEFAULT"}`,
+			stateSettJSON:    `{"executionOrder":"v1","timezone":"DEFAULT"}`,
+			responseSettings: map[string]any{"executionOrder": "v1", "timezone": "DEFAULT"},
+			expectPuts:       1,
+			expectSettings: []map[string]any{
+				{"executionOrder": "v1", "timezone": "DEFAULT"},
+			},
+		},
+		{
+			name:             "error case - timezone stored as DEFAULT is restored",
+			planSettJSON:     `{"executionOrder":"v1"}`,
+			stateSettJSON:    `{"executionOrder":"v1","timezone":"America/Manaus"}`,
+			responseSettings: map[string]any{"executionOrder": "v1", "timezone": "DEFAULT"},
+			expectPuts:       2,
+			expectSettings: []map[string]any{
+				{"executionOrder": "v1", "timezone": "DEFAULT"},
+				{"executionOrder": "v1", "timezone": "America/Manaus"},
+			},
+			expectError: []string{"timezone requires n8n >= 1.123", "The previous values were restored."},
+		},
+		{
+			name:             "error case - errorWorkflow set to null in settings_json is restored",
+			planSettJSON:     `{"executionOrder":"v1","errorWorkflow":null}`,
+			stateSettJSON:    `{"executionOrder":"v1","errorWorkflow":"wf-err"}`,
+			responseSettings: map[string]any{"executionOrder": "v1", "errorWorkflow": "DEFAULT"},
+			allowReset:       true,
+			expectPuts:       2,
+			expectSettings: []map[string]any{
+				{"executionOrder": "v1", "errorWorkflow": "DEFAULT"},
+				{"executionOrder": "v1", "errorWorkflow": "wf-err"},
+			},
+			expectError: []string{"errorWorkflow requires n8n >= 2.5", "The previous values were restored."},
+		},
+		{
+			name:             "error case - restore ignored by n8n is reported as unconfirmed",
+			planSettJSON:     `{"executionOrder":"v1"}`,
+			stateSettJSON:    `{"executionOrder":"v1","timezone":"America/Manaus"}`,
+			responseSettings: map[string]any{"executionOrder": "v1", "timezone": "DEFAULT"},
+			ignoreRestore:    true,
+			expectPuts:       2,
+			expectSettings: []map[string]any{
+				{"executionOrder": "v1", "timezone": "DEFAULT"},
+				{"executionOrder": "v1", "timezone": "America/Manaus"},
+			},
+			expectError: []string{"could not be confirmed", "set them manually in the n8n UI"},
+		},
+		{
+			name:             "error case - errorWorkflow stored as DEFAULT is restored",
+			planSettJSON:     `{"executionOrder":"v1"}`,
+			stateSettJSON:    `{"executionOrder":"v1","errorWorkflow":"wf-err"}`,
+			responseSettings: map[string]any{"executionOrder": "v1", "errorWorkflow": "DEFAULT"},
+			allowReset:       true,
+			expectPuts:       2,
+			expectSettings: []map[string]any{
+				{"executionOrder": "v1", "errorWorkflow": "DEFAULT"},
+				{"executionOrder": "v1", "errorWorkflow": "wf-err"},
+			},
+			expectError: []string{"errorWorkflow requires n8n >= 2.5"},
+		},
+		{
+			name:             "error case - failed restore is reported with the version requirement",
+			planSettJSON:     `{"executionOrder":"v1"}`,
+			stateSettJSON:    `{"executionOrder":"v1","timezone":"America/Manaus"}`,
+			responseSettings: map[string]any{"executionOrder": "v1", "timezone": "DEFAULT"},
+			failRestore:      true,
+			expectPuts:       2,
+			expectSettings: []map[string]any{
+				{"executionOrder": "v1", "timezone": "DEFAULT"},
+				{"executionOrder": "v1", "timezone": "America/Manaus"},
+			},
+			expectError: []string{"Could not update workflow", "timezone requires n8n >= 1.123", "could not be confirmed", "set them manually in the n8n UI"},
+		},
+		{
+			name:          "error case - removed errorWorkflow without the opt-in fails before the request",
+			planSettJSON:  `{"executionOrder":"v1"}`,
+			stateSettJSON: `{"executionOrder":"v1","errorWorkflow":"wf-err"}`,
+			expectPuts:    0,
+			expectError:   []string{"errorWorkflow", "set allow_error_workflow_reset = true"},
+		},
+		{
+			name:             "error case - lost response after a reset warns to check the setting",
+			planSettJSON:     `{"executionOrder":"v1"}`,
+			stateSettJSON:    `{"executionOrder":"v1","errorWorkflow":"wf-err"}`,
+			responseSettings: map[string]any{"executionOrder": "v1"},
+			allowReset:       true,
+			failFirst:        true,
+			expectPuts:       1,
+			expectSettings: []map[string]any{
+				{"executionOrder": "v1", "errorWorkflow": "DEFAULT"},
+			},
+			expectError:   []string{"Could not update workflow"},
+			expectWarning: "Check these settings in the n8n UI",
+		},
+		{
+			name:             "error case - response dropped after n8n stored DEFAULT warns to check the setting",
+			planSettJSON:     `{"executionOrder":"v1"}`,
+			stateSettJSON:    `{"executionOrder":"v1","errorWorkflow":"wf-err"}`,
+			responseSettings: map[string]any{"executionOrder": "v1", "errorWorkflow": "DEFAULT"},
+			allowReset:       true,
+			dropFirst:        true,
+			expectPuts:       1,
+			expectSettings: []map[string]any{
+				{"executionOrder": "v1", "errorWorkflow": "DEFAULT"},
+			},
+			expectStored:  map[string]any{"executionOrder": "v1", "errorWorkflow": "DEFAULT"},
+			expectError:   []string{"Could not update workflow"},
+			expectWarning: "Check these settings in the n8n UI",
+		},
+		{
+			name:             "error case - lost response without a reset does not warn",
+			planSettJSON:     `{"executionOrder":"v1"}`,
+			stateSettJSON:    `{"executionOrder":"v1"}`,
+			responseSettings: map[string]any{"executionOrder": "v1"},
+			failFirst:        true,
+			expectPuts:       1,
+			expectError:      []string{"Could not update workflow"},
+		},
+		{
+			name:          "error case - removed executionTimeout fails before the request",
+			planSettJSON:  `{"executionOrder":"v1"}`,
+			stateSettJSON: `{"executionOrder":"v1","executionTimeout":3600}`,
+			expectPuts:    0,
+			expectError:   []string{"executionTimeout"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var mu sync.Mutex
+			sentSettings := []map[string]any{}
+			var storedSettings map[string]any
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				// Only PUT /workflows/{id} is expected.
+				if r.Method != http.MethodPut || r.URL.Path != "/workflows/wf-123" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				var body map[string]any
+				// Reject request bodies that are not valid JSON.
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				settings, _ := body["settings"].(map[string]any)
+				sentSettings = append(sentSettings, settings)
+				isRestore := len(sentSettings) > 1
+				// Fail the first or the restore request when requested.
+				if (tt.failFirst && !isRestore) || (tt.failRestore && isRestore) {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				returned := tt.responseSettings
+				// Like n8n, store and return the restored values unless told to ignore them.
+				if isRestore && !tt.ignoreRestore {
+					returned = settings
+				}
+				storedSettings = returned
+				// Apply the update, then drop the connection before any response.
+				if tt.dropFirst && !isRestore {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					// Fail the test when the connection cannot be taken over.
+					if err != nil {
+						t.Errorf("hijack failed: %v", err)
+						return
+					}
+					conn.Close()
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				json.NewEncoder(w).Encode(map[string]any{
+					"id":          "wf-123",
+					"name":        "Test Workflow",
+					"nodes":       []any{},
+					"connections": map[string]any{},
+					"settings":    returned,
+				})
+			})
+			n8nClient, server := setupTestClient(t, handler)
+			defer server.Close()
+
+			r := &WorkflowResource{client: n8nClient}
+			plan := &models.Resource{
+				ID:              types.StringValue("wf-123"),
+				Name:            types.StringValue("Test Workflow"),
+				NodesJSON:       types.StringValue(`[]`),
+				ConnectionsJSON: types.StringValue(`{}`),
+				SettingsJSON:    types.StringValue(tt.planSettJSON),
+				Active:          types.BoolValue(false),
+				ProjectID:       types.StringValue("proj-1"),
+				Tags:            types.SetNull(types.StringType),
+
+				AllowErrorWorkflowReset: types.BoolValue(tt.allowReset),
+			}
+			state := &models.Resource{
+				ID:           types.StringValue("wf-123"),
+				Active:       types.BoolValue(false),
+				ProjectID:    types.StringValue("proj-1"),
+				SettingsJSON: types.StringValue(tt.stateSettJSON),
+			}
+			diags := &diag.Diagnostics{}
+
+			result := r.performUpdateOperations(context.Background(), "wf-123", plan, state, diags)
+
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Len(t, sentSettings, tt.expectPuts)
+			// Error cases keep the previous state.
+			if len(tt.expectError) > 0 {
+				assert.Nil(t, result)
+				assert.True(t, diags.HasError())
+				details := ""
+				// Collect every error detail.
+				for _, d := range diags.Errors() {
+					details += d.Detail() + "\n"
+				}
+				// Check each expected fragment.
+				for _, fragment := range tt.expectError {
+					assert.Contains(t, details, fragment)
+				}
+			} else {
+				assert.NotNil(t, result)
+				assert.False(t, diags.HasError())
+			}
+			// Compare the settings of each request.
+			if tt.expectSettings != nil {
+				assert.Equal(t, tt.expectSettings, sentSettings)
+			}
+			// Check the value n8n kept after the request.
+			if tt.expectStored != nil {
+				assert.Equal(t, tt.expectStored, storedSettings)
+			}
+			warnings := ""
+			// Collect every warning detail.
+			for _, d := range diags.Warnings() {
+				warnings += d.Detail()
+			}
+			// Check the expected warning, or that none was raised.
+			if tt.expectWarning != "" {
+				assert.Contains(t, warnings, tt.expectWarning)
+			} else {
+				assert.Empty(t, warnings)
 			}
 		})
 	}
